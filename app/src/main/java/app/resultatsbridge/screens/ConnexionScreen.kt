@@ -260,8 +260,10 @@ fun ConnexionScreen(
 
                         val connected = ClientNetworkUtils.testConnection()
                         if (!connected) {
-                            val detail = ClientNetworkUtils.dernierErreurConnexion
-                            messageErreur = if (detail != null) "❌ Connexion échouée\n$detail" else "❌ Connexion échouée"
+                            messageErreur = "❌ Connexion échouée\n" +
+                                "Ouvrez les paramètres Wi-Fi\n" +
+                                "Vérifiez que vous êtes connecté au réseau du tournoi\n" +
+                                "Désactivez Wifi+"
                             onMessage("Connexion échouée")
                             chargement = false
                             return@launch

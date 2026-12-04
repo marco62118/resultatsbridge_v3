@@ -2,17 +2,15 @@ package app.resultatsbridge.screens
 
 import android.Manifest
 import app.resultatsbridge.BuildConfig
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.withStyle
+import android.content.ContentValues
+import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.provider.MediaStore
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.os.Build
-import android.util.Base64
 import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -21,13 +19,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.snapshots.SnapshotStateList
@@ -48,22 +44,20 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.exifinterface.media.ExifInterface
 import app.resultatsbridge.client.Yolo11Detector
+import app.resultatsbridge.common.ui.components.BoutonRetour
 import app.resultatsbridge.common.ui.components.CarteUnifiee
 import app.resultatsbridge.common.ui.components.SuiteSymbol
+import app.resultatsbridge.common.ui.components.TextSuites
 import app.resultatsbridge.common.EcranPleinScaffold
 import app.resultatsbridge.common.model.Carte
 import app.resultatsbridge.common.model.JeuDeCartes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
 
 private enum class SaisieMode { MANUEL, PHOTO }
-private enum class ModelePhoto { ROBOFLOW, YOLO11 }
+private enum class ModelePhoto { YOLO11, YOLO11_V30 }
 
 private data class DiagnosticDonne(
     val manquantes   : List<String>,           // codes absents des 52 (identifiés uniques)
@@ -91,30 +85,92 @@ private fun trierMainFn(main: MutableList<Carte>) {
 // Helpers analyse
 // ─────────────────────────────────────────────────────────────────────────────
 
-private fun loadBitmapExif(file: File): Bitmap? {
-    val bmp = BitmapFactory.decodeFile(file.absolutePath) ?: return null
-    val exif = ExifInterface(file.absolutePath)
-    val rot = when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
-        ExifInterface.ORIENTATION_ROTATE_90  -> 90f
-        ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-        ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-        else -> return bmp
+// 25/11/2026 (demande de Marco) : "conserver les photos si je ne peux pas les récupérer, ça ne
+// sert à rien" - en debug, la photo est donc copiée dans la galerie publique (Pictures/
+// ResultatsBridge) via MediaStore au lieu de rester dans le cache privé de l'appli : elle
+// devient visible dans l'appli Galerie et récupérable par n'importe quel moyen normal (câble
+// USB, Google Photos, etc.), sans adb/root. En release : ne fait rien (aucune photo gardée).
+// "Best effort" volontaire (try/catch large) : un souci d'écriture galerie ne doit jamais
+// empêcher l'enregistrement de la donne, qui est l'action principale de l'utilisateur.
+private fun sauvegarderPhotoEnGalerie(context: Context, file: File) {
+    if (!BuildConfig.DEBUG) return
+    try {
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, file.name)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/ResultatsBridge")
+        }
+        val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        if (uri != null) {
+            context.contentResolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
+        }
+    } catch (_: Exception) { /* ignoré volontairement, voir commentaire ci-dessus */ }
+}
+
+// 27/11/2026 (demande de Marco) : décodage à taille réduite (inSampleSize) au lieu de la
+// pleine résolution (ex. 4000x3000+) - le modèle ne garde de toute façon que 640x480 au final
+// (Yolo11Detector.preprocess()). maxDim=1000 laisse de la marge avant ce redimensionnement
+// final précis.
+// 28/11/2026 (demande de Marco) : rotation EXIF retirée - vérifié sur 28 photos réelles,
+// toujours orientation=6 (1440x1080, appareil tenu en paysage comme demandé au joueur),
+// l'EXIF ne varie que si l'appareil est tenu en vertical, ce qui n'arrive jamais ici. Le fixe
+// pivoter90CCW (ex-traiterPhoto()) compensait cette rotation EXIF pour revenir pile à l'image
+// brute du capteur (1440x1080 paysage, cartes verticales sur la petite hauteur) - exactement
+// l'orientation du dataset d'entraînement. Les deux rotations faisaient donc 2 copies de
+// bitmap pour un résultat net nul : autant garder le bitmap brut directement.
+// 04/12/2026 (demande de Marco) : hypothèse du 28/11 fausse pour le Huawei - confirmé par test
+// (orientation EXIF totalement figée par appareil, 1 pour le Huawei/6 pour le Samsung, ne varie
+// JAMAIS quelle que soit la façon de tenir le téléphone - ni l'un ni l'autre n'est donc un signal
+// par photo). L'image brute du Huawei n'est PAS alignée sur le dataset comme celle du Samsung.
+// Rotation de correction réintroduite, mais mémorisée par installation (SharedPreferences,
+// PAS par modèle/marque codé en dur) - voir rotationCalibreeOuNull/enregistrerRotationCalibree/
+// rotationInitialeDepuisExif, qui pilotent cette rotation à partir d'un test réel sur l'appareil.
+private fun loadBitmapExif(file: File, rotationDegrees: Int = 0, maxDim: Int = 1000): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.absolutePath, bounds)
+    var inSampleSize = 1
+    while (bounds.outWidth / inSampleSize > maxDim || bounds.outHeight / inSampleSize > maxDim) {
+        inSampleSize *= 2
     }
-    val matrix = Matrix().apply { postRotate(rot) }
+    val options = BitmapFactory.Options().apply { this.inSampleSize = inSampleSize }
+    val bmp = BitmapFactory.decodeFile(file.absolutePath, options) ?: return null
+    if (rotationDegrees == 0) return bmp
+    val matrix = Matrix().apply { postRotate(rotationDegrees.toFloat()) }
     return Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
 }
 
-private fun parseRoboflowLabel(label: String): String? {
-    if (label.length < 2) return null
-    val couleur = when (label.last()) {
-        'C' -> "C"; 'K' -> "K"; 'P' -> "P"; 'T' -> "T"; else -> return null
-    }
-    val valeur = when (val v = label.dropLast(1)) {
-        "A","R","D","V","10","2","3","4","5","6","7","8","9" -> v
-        else -> return null
-    }
-    return valeur + couleur
+// 04/12/2026 (demande de Marco) : calibration de la rotation par installation - voir
+// commentaire de loadBitmapExif() ci-dessus. "SharedPreferences" nom fixe, une seule valeur
+// par téléphone (pas de notion de modèle) ; null = pas encore calibré sur cet appareil.
+private const val PREFS_ROTATION = "resultatsbridge_rotation_camera"
+private const val CLE_ROTATION_CALIBREE = "rotation_calibree_degres"
+
+private fun rotationCalibreeOuNull(context: Context): Int? {
+    val prefs = context.getSharedPreferences(PREFS_ROTATION, Context.MODE_PRIVATE)
+    return if (prefs.contains(CLE_ROTATION_CALIBREE)) prefs.getInt(CLE_ROTATION_CALIBREE, 0) else null
 }
+
+private fun enregistrerRotationCalibree(context: Context, degres: Int) {
+    context.getSharedPreferences(PREFS_ROTATION, Context.MODE_PRIVATE)
+        .edit().putInt(CLE_ROTATION_CALIBREE, degres).apply()
+}
+
+// Devine une rotation de départ à partir de l'EXIF de CETTE photo : orientation=6 (Samsung,
+// confirmé) → image brute déjà alignée sur le dataset, 0°. orientation=1 (Huawei, confirmé) ou
+// toute autre valeur → on tente 90°. Seulement utilisé comme point de départ lors de la
+// calibration initiale sur un nouvel appareil, jamais répété ensuite (voir rotationCalibreeOuNull).
+private fun rotationInitialeDepuisExif(file: File): Int {
+    val orientation = try {
+        ExifInterface(file.absolutePath).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+    } catch (_: Exception) { ExifInterface.ORIENTATION_NORMAL }
+    return if (orientation == ExifInterface.ORIENTATION_ROTATE_90) 0 else 90
+}
+
+// Seuil de qualité utilisé pour juger une calibration de rotation : moins de la moitié des 13
+// cartes reconnues ("?") = rotation manifestement fausse, on retente avec l'autre (04/12/2026,
+// seuil confirmé par Marco).
+private fun rotationCalibrationEstMauvaise(codes: List<String>): Boolean =
+    codes.count { it == "?" } > 6
 
 // ─────────────────────────────────────────────────────────────────────────────
 // gapFill : reconstruit une main de 13 cartes à partir des détections brutes.
@@ -143,11 +199,17 @@ private fun gapFill(sorted: List<Triple<String, Float, Float>>): List<String> {
     val working = sorted.toMutableList()
 
     // ── Étape 1 : boîtes qui se chevauchent (distance < 0.02) ────────────────
-    // Appliqué TOUJOURS (même si ≤ 13) : deux détections à la même position
-    // correspondent à la même carte physique → garder la PLUS CONFIANTE.
-    // Si cela ramène à < 13, gapFill complétera avec des "?".
+    // 04/09/2026 (bug signalé par Marco) : remis conforme au commentaire d'en-tête de
+    // la fonction ("SEULEMENT si > 13 cartes") — la boucle s'arrête dès qu'on est
+    // revenu à 13, au lieu de continuer à comparer les paires suivantes. Sans ce
+    // garde-fou, dans une main en éventail, 2 cartes VRAIMENT différentes peuvent être
+    // à moins de 0.02 l'une de l'autre à un autre endroit de la main (chevauchement
+    // visuel dû à l'éventail, pas une double détection) et se faire supprimer à tort
+    // après que la vraie carte en trop a déjà été retirée (cas vérifié en photo par
+    // Marco : 2K@0.159 dupliquait bien 2C@0.159 dist=0.000, mais DC@0.178 supprimé
+    // ensuite dist=0.019 était une carte réelle bien séparée visuellement).
     var i = 0
-    while (i < working.size - 1) {
+    while (working.size > 13 && i < working.size - 1) {
         val dist = working[i + 1].second - working[i].second
         if (dist < 0.02f) {
             val keepFirst = working[i].third >= working[i + 1].third
@@ -259,83 +321,264 @@ private fun pivoter90CW(bmp: Bitmap): Bitmap {
     return Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// analyserRoboflow : envoie la photo au cloud Roboflow et reçoit les détections.
-//
-// Fonctionnement :
-//   1. Redimensionne l'image à max 640 px de large (limite de l'API)
-//   2. Encode en JPEG base64 et envoie en POST
-//   3. Parse le JSON de réponse : chaque "prediction" donne le label de la carte,
-//      sa position x au centre de la boîte (normalisée 0→1) et le score de confiance
-//   4. Trie par position x (gauche → droite = ordre des cartes dans la main)
-//   5. confMap = pour chaque code carte, garde la confiance MAX (si doublon)
-//   6. Appelle gapFill pour obtenir exactement 13 codes
-//
-// RETOUR : (liste 13 codes, map code→confiance)
-// En cas d'erreur réseau ou HTTP ≠ 200 : retourne 13 "?"
-//
-// Pour changer de modèle : modifier l'URL ligne "val url = URL(...)"
-//   format : https://detect.roboflow.com/<nom-projet>/<version>?api_key=<clé>
-// ─────────────────────────────────────────────────────────────────────────────
-private suspend fun analyserRoboflow(bmp: Bitmap): Pair<List<String>, Map<String, Float>> = withContext(Dispatchers.IO) {
-    try {
-        val maxW = 640
-        val scaled = if (bmp.width > maxW) {
-            val r = maxW.toFloat() / bmp.width
-            Bitmap.createScaledBitmap(bmp, maxW, (bmp.height * r).toInt(), true)
-        } else bmp
-        val baos = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, 70, baos)
-        val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
-
-        // ← changer ici pour tester un autre modèle Roboflow
-        val url = URL("https://detect.roboflow.com/cartesbridgev4-4lzeb/9?api_key=V53Tf7oqdPXcCtcdp5y3")
-        val conn = (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
-            doOutput = true; connectTimeout = 15000; readTimeout = 15000
-        }
-        conn.outputStream.bufferedWriter().use { it.write(b64) }
-        if (conn.responseCode != 200) return@withContext List(13) { "?" } to emptyMap()
-
-        val json = JSONObject(conn.inputStream.bufferedReader().readText())
-        val preds = json.getJSONArray("predictions")
-        val imgW  = json.optJSONObject("image")?.optDouble("width", 640.0) ?: 640.0
-        val dets  = (0 until preds.length()).mapNotNull { i ->
-            val p = preds.getJSONObject(i)
-            val code = parseRoboflowLabel(p.getString("class")) ?: return@mapNotNull null
-            Triple(code, (p.getDouble("x") / imgW).toFloat(), p.getDouble("confidence").toFloat())
-        }.sortedBy { it.second }
-        // Pour chaque code, garde la confiance la plus haute (utile si même carte vue 2×)
-        val confMap = dets.groupBy { it.first }.mapValues { (_, v) -> v.maxOf { it.third } }
-        gapFill(dets) to confMap  // on passe les triples (code, position, confiance)
-    } catch (e: Exception) {
-        List(13) { "?" } to emptyMap()
-    }
-}
-
 private fun analyserDetectionsLocales(dets: List<Triple<String, Float, Float>>): Pair<List<String>, Map<String, Float>> {
     val confMap = dets.associate { it.first to it.third }
     return gapFill(dets) to confMap
 }
-private fun analyserYolo11(detector: Yolo11Detector, bmp: Bitmap) = analyserDetectionsLocales(detector.detect(bmp))
+
+// 20/11/2026 (demande de Marco) : "il faut commencer par ça" - avant toute hypothèse sur le
+// regroupement par classe, voir d'abord TOUTES les détections brutes (position x ET y, %) telles
+// que renvoyées par le modèle, sans aucune réduction. Pur logging, ne touche à aucune donnée de
+// jeu (cartesCodes/boxesParMain) - groupé par classe puis trié par % décroissant, comme demandé.
+// 21/11/2026 (demande de Marco) : "le système mis en place devrait s'appliquer à tous les
+// modèles" - séparé en 2 pour que Roboflow (candidats obtenus via l'API, pas via un
+// Yolo11Detector) puisse réutiliser le regroupement+log sans dépendre d'un détecteur ONNX.
+private fun logEtRegrouperCandidats(candidats: List<Yolo11Detector.CardBox>, idxMain: Int): List<OccurrenceClasse> {
+    try {
+        val parClasse = candidats.groupBy { it.code }
+            .toSortedMap()
+            .entries.joinToString("  ||  ") { (code, liste) ->
+                code + " : " + liste.sortedByDescending { it.confidence }
+                    .joinToString(", ") { "${(it.confidence * 100).toInt()}% x${"%.3f".format(it.cx)}y${"%.3f".format(it.cy)}" }
+            }
+        Log.d("BridgeRawCandidats", "Main $idxMain (${candidats.size} candidats bruts) : $parClasse")
+
+        // 20/11/2026 (demande de Marco) : une carte en éventail montre normalement son coin
+        // haut-gauche ET bas-gauche (2 "occurrences" légitimes de la même classe, PAS un doublon),
+        // la carte à l'extérieur droite peut en montrer jusqu'à 4 (ses 4 coins visibles) - la
+        // grille dense du modèle redétecte en plus chaque coin plusieurs fois (jitter de quelques
+        // millièmes) - on fusionne donc d'abord les détections très proches d'une même classe pour
+        // ne garder que les occurrences réellement distinctes (coins réels), avant de pouvoir dire
+        // si une classe a "trop" d'occurrences (> 4, ou > 2 si ce n'est pas la carte extrême).
+        // 20/11/2026 (correction de Marco) : 1 occurrence au lieu de 2 ne veut pas forcément dire
+        // "coin hors cadre" - le plus souvent c'est un coin caché par une autre carte mal alignée.
+        val occurrences = regrouperCandidatsParOccurrence(candidats)
+        val parClasseGroupe = occurrences.groupBy { it.code }.toSortedMap()
+            .entries.joinToString("  ||  ") { (code, liste) ->
+                code + "(" + liste.size + ") : " + liste.sortedByDescending { it.confidence }
+                    .joinToString(", ") { "${(it.confidence * 100).toInt()}% x${"%.3f".format(it.cx)}y${"%.3f".format(it.cy)} [${it.nbDetections} détect.]" }
+            }
+        Log.d("BridgeOccurrences", "Main $idxMain : $parClasseGroupe")
+        return occurrences
+    } catch (_: Exception) { return emptyList() }
+}
+
+private fun logTouteDetectionsBrutes(detector: Yolo11Detector, bmp: Bitmap, idxMain: Int): List<OccurrenceClasse> {
+    val candidats = try { detector.detectToutesCandidates(bmp) } catch (_: Exception) { emptyList() }
+    return logEtRegrouperCandidats(candidats, idxMain)
+}
+
+// 21/11/2026 : organigramme complet mis au point avec Marco (sa structure + nos précisions) :
+//   1. Compter les classes par main → trop (1a) / pas assez (1b)
+//   2. Classes des 52 jamais vues nulle part → manquante(s)
+//   3. Main en trop (1a) sans doublon inter-main pour l'expliquer → supprimer la classe la plus
+//      faible de CETTE main (pas de critère géométrique fiable - cartes mal alignées - Marco
+//      accepte le risque de faire apparaître une manquante à la place, la position exacte du
+//      résumé n'a pas d'importance)
+//   4. Classe présente dans 2+ mains → si une main porteuse est EN TROP, on la lui retire
+//      seulement si son % y est inférieur à ailleurs (sinon doute, rien de supprimé) ; si
+//      aucune main porteuse n'est en trop, simple comparaison de % (jamais le déficit d'une
+//      main comme motif pour lui voler une carte ailleurs) ; reboucle jusqu'à point fixe
+//   8. Main(s) en déficit + carte(s) manquante(s) des 52 → si une seule main est en déficit,
+//      toutes les manquantes lui reviennent forcément (assignées, pas juste suggérées) ; sinon,
+//      aucune preuve pour trancher → laissées "?" dans les mains concernées (la suggestion-chip
+//      existante de calculerSuggestionsDonne() les proposera, inchangée).
+// Garanti mathématiquement de toujours trouver une explication (52 cartes = 4×13, jamais
+// d'impasse silencieuse) - seule l'affectation PRÉCISE d'une main en déficit à une carte
+// manquante peut rester ambiguë si plusieurs des deux à la fois (aucune position pour trancher).
+//
+// 21/11/2026 (demande de Marco) : ce moteur est désormais la vraie source de `cartesCodes`
+// (remplace `gapFill()` pour les modèles YOLO11 locaux) - `ResolutionCroisee.cartesParMain`
+// est écrit directement dans `cartesCodes` par `traiterPhoto()`, pas seulement loggé.
+private data class ResolutionCroisee(
+    val cartesParMain: List<List<String>>,
+    val confidencesParMain: List<Map<String, Float>>,
+    val lignesLog: List<String>
+)
+
+private data class EntreeResolution(val cx: Float, val confidence: Float)
+
+private fun resoudreOrganigrammeComplet(occurrencesParMain: List<List<OccurrenceClasse>>): ResolutionCroisee {
+    val lignes = mutableListOf<String>()
+
+    // Nettoyage de bruit (indépendant du comptage : une classe ne compte qu'une fois par main
+    // quel que soit son nombre d'occurrences) - 1 à 4 occurrences sont toutes normales (3 = carte
+    // extérieure avec un coin hors cadre/non détecté), seul 5+ est impossible (max 4 coins réels).
+    occurrencesParMain.forEachIndexed { idx, occs ->
+        occs.groupBy { it.code }.forEach { (code, liste) ->
+            if (liste.size > 4) {
+                val pireConf = liste.minOf { it.confidence }
+                lignes.add("⚠ Main $idx : $code a ${liste.size} occurrences (max possible 4) - au moins la plus faible (${(pireConf * 100).toInt()}%) est forcément fausse")
+            }
+        }
+    }
+
+    // Meilleure confiance (+ sa position x) par classe, par main - mutable pour retirer au fil de la résolution.
+    val parMain = (0..3).map { idx ->
+        occurrencesParMain[idx].groupBy { it.code }
+            .mapValues { (_, liste) -> liste.maxByOrNull { it.confidence }!!.let { EntreeResolution(it.cx, it.confidence) } }
+            .toMutableMap()
+    }
+
+    // ── Étape 4 (clarifiée par Marco, 21/11/2026) : un doublon n'est JAMAIS retiré à cause du
+    // déficit d'une autre main (ça volait des cartes solides à des mains complètes) - la vraie
+    // règle :
+    //   - si l'une des mains qui porte cette classe est EN TROP (>13) : on la retire de là
+    //     SEULEMENT si son % y est inférieur au meilleur % trouvé ailleurs pour la même classe ;
+    //     si son % y est au contraire égal/supérieur → DOUTE, on ne retire rien (signalé en log).
+    //   - si AUCUNE des mains qui portent cette classe n'est en trop (ex. une main complète ET
+    //     une main en déficit partagent la même classe - cas réel confirmé par Marco avec AC
+    //     88% Est / 40% Sud, Sud "en moins" pas "en trop") → simple comparaison de %, on retire
+    //     la plus faible, sans jamais regarder le déficit.
+    // Chaque retrait peut faire apparaître une NOUVELLE main en trop/en moins ailleurs - on
+    // reboucle donc jusqu'à un point fixe (plus aucun changement dans une passe complète).
+    var changement = true
+    while (changement) {
+        changement = false
+        val toutesClasses = (0..3).flatMap { parMain[it].keys }.toSet()
+        for (code in toutesClasses) {
+            val presences = (0..3).filter { code in parMain[it] }
+            if (presences.size <= 1) continue
+            val enTrop = presences.filter { parMain[it].size > 13 }
+            if (enTrop.isNotEmpty()) {
+                for (idx in enTrop) {
+                    val conf = parMain[idx].getValue(code).confidence
+                    val meilleureAilleurs = (presences - idx).maxOf { parMain[it].getValue(code).confidence }
+                    if (conf < meilleureAilleurs) {
+                        val gagnant = (presences - idx).maxByOrNull { parMain[it].getValue(code).confidence }!!
+                        parMain[idx].remove(code)
+                        lignes.add("✅ $code : supprimé de main $idx (${(conf * 100).toInt()}%, main en trop) - gardé dans main $gagnant (${(meilleureAilleurs * 100).toInt()}%)")
+                        changement = true
+                    } else {
+                        lignes.add("⏳ $code : main $idx en trop mais % (${(conf * 100).toInt()}%) pas inférieur à ailleurs (${(meilleureAilleurs * 100).toInt()}%) - doute, non supprimé")
+                    }
+                }
+            } else {
+                val gagnant = presences.maxByOrNull { parMain[it].getValue(code).confidence }!!
+                for (idx in presences) {
+                    if (idx == gagnant) continue
+                    val conf = parMain[idx].remove(code)!!.confidence
+                    lignes.add("✅ $code : supprimé de main $idx (${(conf * 100).toInt()}%) - gardé dans main $gagnant (${(parMain[gagnant].getValue(code).confidence * 100).toInt()}%, aucune main en trop ici)")
+                    changement = true
+                }
+            }
+        }
+    }
+
+    // ── Étape 3 : main(s) encore en trop après les doublons inter-mains ──────────────────
+    for (idx in 0..3) {
+        while (parMain[idx].size > 13) {
+            val pire = parMain[idx].entries.minByOrNull { it.value.confidence }!!
+            parMain[idx].remove(pire.key)
+            lignes.add("✅ ${pire.key} : supprimé de main $idx (${(pire.value.confidence * 100).toInt()}%, la plus faible de cette main) - aucun doublon inter-main trouvé pour l'expliquer")
+        }
+    }
+
+    // ── Étape 2/8 : cartes manquantes des 52 + mains en déficit ──────────────────────────
+    val classesRestantes = (0..3).flatMap { parMain[it].keys }.toSet()
+    val manquantes = Yolo11Detector.LABELS.filter { it !in classesRestantes }
+    val deficitFinal = (0..3).map { idx -> 13 - parMain[idx].size }
+    val mainsEnDeficit = (0..3).filter { deficitFinal[it] > 0 }
+
+    if (manquantes.isNotEmpty()) lignes.add("⚠ Manquante(s) des 52, aucune détection nulle part même faible : ${manquantes.joinToString(", ")}")
+    when {
+        manquantes.isEmpty() && mainsEnDeficit.isEmpty() -> {}
+        // 21/11/2026 : s'il n'y a qu'UNE SEULE main en déficit, les manquantes lui reviennent
+        // forcément (aucune autre main ne peut les recevoir) - assignées ICI (pas juste suggérées),
+        // position inconnue donc placées en fin de main (cx=2f, après toutes les positions réelles
+        // qui sont dans 0..1) ; confiance 0 pour signaler que c'est déduit, pas détecté.
+        mainsEnDeficit.size == 1 -> {
+            val h = mainsEnDeficit[0]
+            lignes.add("➡ $h : la SEULE main en déficit (${deficitFinal[h]} carte(s)) → ${manquantes.joinToString(", ")} assignée(s) (ordre/position non déterminé(s))")
+            manquantes.forEachIndexed { i, code -> parMain[h][code] = EntreeResolution(2f + i * 0.001f, 0f) }
+        }
+        manquantes.isEmpty() != mainsEnDeficit.isEmpty() ->
+            lignes.add("⚠ Incohérence (bug possible) : manquantes=${manquantes} mains en déficit=${mainsEnDeficit} - ces 2 listes devraient toujours être vides ou non-vides ensemble (52 cartes = 4×13)")
+        else ->
+            lignes.add("⏳ Ambigu : ${manquantes.size} carte(s) manquante(s) (${manquantes.joinToString(", ")}) pour ${mainsEnDeficit.size} main(s) en déficit (${mainsEnDeficit.joinToString(", ") { "main $it (${deficitFinal[it]})" }}) - laissées \"?\" (la suggestion habituelle du résumé proposera les candidats)")
+    }
+
+    val cartesParMain = (0..3).map { idx ->
+        val liste = parMain[idx].entries.sortedBy { it.value.cx }.map { it.key }.toMutableList()
+        while (liste.size < 13) liste.add("?")
+        liste
+    }
+    val confidencesParMain = (0..3).map { idx -> parMain[idx].mapValues { it.value.confidence } }
+
+    // 21/11/2026 : dédoublonnage - un "doute" non résolu (⏳) peut se reloguer identique à chaque
+    // passage du bouclage à point fixe tant que d'autres classes changent encore ailleurs.
+    return ResolutionCroisee(cartesParMain, confidencesParMain, lignes.distinct())
+}
+
+private fun logAnalyseOccurrencesGlobales(occurrencesParMain: List<List<OccurrenceClasse>>): ResolutionCroisee {
+    return try {
+        val res = resoudreOrganigrammeComplet(occurrencesParMain)
+        Log.d("BridgeAnalyseOccurrences", if (res.lignesLog.isEmpty()) "RAS - tout cohérent sur les 4 mains" else res.lignesLog.joinToString(" | "))
+        res
+    } catch (e: Exception) {
+        // 28/11/2026 (demande de Marco) : repli vers la résolution rapide PAR MAIN
+        // (resoudreUneMain, déjà calculée/affichée pour les 3 premières mains avant que la
+        // 4ème arrive) au lieu d'effacer les 4 mains en "?" - signalé par Marco : une
+        // disposition de cartes difficile (portrait, paquets de 4-5) a fait planter la
+        // résolution croisée, et les 4 mains sont alors toutes reparties à "?" alors que 3
+        // d'entre elles étaient déjà correctes. On perd juste la correction croisée
+        // (doublons/manquantes entre les 4 mains), pas les détections individuelles.
+        Log.d("BridgeAnalyseOccurrences", "Erreur d'analyse (repli par main) : ${e.message}")
+        val repli = occurrencesParMain.map { resoudreUneMain(it) }
+        ResolutionCroisee(repli.map { it.first }, repli.map { it.second }, emptyList())
+    }
+}
+
+// 21/11/2026 (demande de Marco) : résolution RAPIDE d'UNE SEULE main (juste après sa photo,
+// avant que les 3 autres soient prêtes) - étapes 1+3 seulement (pas de comparaison inter-mains,
+// impossible tant que les autres mains n'ont pas encore de données). Remplacée par la résolution
+// croisée complète (resoudreOrganigrammeComplet) dès que les 4 mains sont prêtes.
+private fun resoudreUneMain(occurrences: List<OccurrenceClasse>): Pair<List<String>, Map<String, Float>> {
+    val parClasse = occurrences.groupBy { it.code }
+        .mapValues { (_, liste) -> liste.maxByOrNull { it.confidence }!!.let { EntreeResolution(it.cx, it.confidence) } }
+        .toMutableMap()
+    while (parClasse.size > 13) {
+        val pire = parClasse.entries.minByOrNull { it.value.confidence }!!
+        parClasse.remove(pire.key)
+    }
+    val tries = parClasse.entries.sortedBy { it.value.cx }
+    val codes = tries.map { it.key }.toMutableList()
+    while (codes.size < 13) codes.add("?")
+    val confMap = tries.associate { it.key to it.value.confidence }
+    return codes to confMap
+}
+
+// 20/11/2026 (demande de Marco) : fusionne les détections d'une MÊME classe qui sont très proches
+// (jitter de la grille dense du modèle sur un même coin réel) en occurrences distinctes - ne
+// fusionne JAMAIS 2 classes différentes entre elles (règle déjà actée précédemment). Approche
+// gloutonne : à chaque tour, prend la détection restante la plus confiante comme "représentant"
+// de l'occurrence, absorbe toutes les autres détections restantes à moins de [seuilDistance]
+// d'ELLE (pas de chaînage transitif), répète jusqu'à épuisement.
+private data class OccurrenceClasse(val code: String, val confidence: Float, val cx: Float, val cy: Float, val nbDetections: Int)
+
+private fun regrouperCandidatsParOccurrence(candidats: List<Yolo11Detector.CardBox>, seuilDistance: Float = 0.03f): List<OccurrenceClasse> {
+    val resultat = mutableListOf<OccurrenceClasse>()
+    for ((code, liste) in candidats.groupBy { it.code }) {
+        val restants = liste.sortedByDescending { it.confidence }.toMutableList()
+        while (restants.isNotEmpty()) {
+            val representant = restants.removeAt(0)
+            var nb = 1
+            restants.removeAll { autre ->
+                val dx = autre.cx - representant.cx
+                val dy = autre.cy - representant.cy
+                val dist = kotlin.math.sqrt(dx * dx + dy * dy)
+                (dist < seuilDistance).also { if (it) nb++ }
+            }
+            resultat.add(OccurrenceClasse(code, representant.confidence, representant.cx, representant.cy, nb))
+        }
+    }
+    return resultat
+}
 
 private fun formatCodeCarte(code: String): String {
     if (code.length < 2) return code
     val sym = when (code.last()) { 'P' -> "♠"; 'C' -> "♥"; 'K' -> "♦"; 'T' -> "♣"; else -> "?" }
     return "${code.dropLast(1)}$sym"
-}
-
-private fun buildTextAvecSymboles(text: String): AnnotatedString = buildAnnotatedString {
-    for (ch in text) {
-        when (ch) {
-            '♠' -> withStyle(SpanStyle(color = Color(0xFF90CAF9), fontWeight = FontWeight.Bold)) { append(ch) }
-            '♣' -> withStyle(SpanStyle(color = Color.Black, fontWeight = FontWeight.Bold)) { append(ch) }
-            '♥' -> withStyle(SpanStyle(color = Color(0xFFEF9A9A), fontWeight = FontWeight.Bold)) { append(ch) }
-            '♦' -> withStyle(SpanStyle(color = Color(0xFFFFCC80), fontWeight = FontWeight.Bold)) { append(ch) }
-            else -> append(ch)
-        }
-    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -456,8 +699,17 @@ private fun diagnostiquerDonne(cartesCodes: List<out List<String>>): DiagnosticD
 // ⚠ Ces erreurs ne sont PAS affichées directement à l'opérateur (trop techniques).
 //    Elles servent au Logcat et au comptage. L'opérateur voit les SUGGESTIONS.
 // ─────────────────────────────────────────────────────────────────────────────
-private fun calculerErreursDonne(diag: DiagnosticDonne, joueurs: List<String>): List<String> {
+private fun calculerErreursDonne(
+    diag: DiagnosticDonne,
+    joueurs: List<String>,
+    confidences: List<out Map<String, Float>>
+): List<String> {
     val errors = mutableListOf<String>()
+
+    // 26/08/2026 : confiance (%) affichée entre parenthèses à côté de chaque main, pour
+    // pouvoir vérifier dans les logs laquelle a été jugée la plus/moins fiable (demande de
+    // Marco). Vide si le modèle n'a pas fourni de confiance pour ce code à cette main.
+    fun conf(i: Int, code: String) = confidences[i][code]?.let { " (${(it * 100).toInt()}%)" } ?: ""
 
     // Erreur 1 : compte ≠ 13
     for (i in 0..3) {
@@ -467,11 +719,11 @@ private fun calculerErreursDonne(diag: DiagnosticDonne, joueurs: List<String>): 
 
     // Erreur 2 : doublon intra-main (même carte 2× dans la même main)
     for ((i, codes) in diag.doublonsIntra)
-        codes.forEach { c -> errors.add("${formatCodeCarte(c)} détecté 2× dans ${joueurs[i]}") }
+        codes.forEach { c -> errors.add("${formatCodeCarte(c)} détecté 2× dans ${joueurs[i]}${conf(i, c)}") }
 
     // Erreur 3 : doublon inter-mains (même carte dans 2 mains différentes)
     for ((c, mains) in diag.doublonsInter)
-        errors.add("${formatCodeCarte(c)} en double : ${mains.joinToString(" & ") { joueurs[it] }}")
+        errors.add("${formatCodeCarte(c)} en double : ${mains.joinToString(" & ") { "${joueurs[it]}${conf(it, c)}" }}")
 
     // Erreur 4 : cases inconnues "?"
     for (i in 0..3) {
@@ -507,12 +759,28 @@ private fun calculerErreursDonne(diag: DiagnosticDonne, joueurs: List<String>): 
 // ─────────────────────────────────────────────────────────────────────────────
 private const val SEUIL_MAUVAISE_PHOTO = 5  // >= 5 "?" dans une main = photo inutilisable
 
+// 26/08/2026 : une suggestion de correction. [texte] est toujours affiché ; quand [candidats]
+// n'est pas vide, [texte] s'arrête à "... par" et les candidats sont affichés en boutons
+// cliquables juste après (appuyer dessus applique directement le remplacement) - [joueurIdx]
+// et [ancienneCarte] servent à retrouver la carte à remplacer dans cartesCodes. Pour les
+// suggestions sans remplacement direct (reprendre la photo, supprimer, identifier sans
+// candidat connu), [candidats] reste vide et [texte] contient le message complet.
+// 20/11/2026 : rendu accessible (plus "private") pour que PhotoBoxesViewer.kt puisse réafficher
+// EXACTEMENT la même suggestion, dans la même présentation, sur la page photo d'une main
+// (demande de Marco : "je préférerais que ce soit comme sur le résumé").
+data class SuggestionAction(
+    val texte: String,
+    val joueurIdx: Int? = null,
+    val ancienneCarte: String? = null,
+    val candidats: List<String> = emptyList()
+)
+
 private fun calculerSuggestionsDonne(
     diag: DiagnosticDonne,
     joueurs: List<String>,
     confidences: List<out Map<String, Float>>
-): List<String> {
-    val actions = mutableListOf<String>()
+): List<SuggestionAction> {
+    val actions = mutableListOf<SuggestionAction>()
 
     // ── 1. Photos inutilisables (trop de "?") ────────────────────────────────
     // Si une main a 5 "?" ou plus, on ne peut pas corriger à la main :
@@ -521,17 +789,17 @@ private fun calculerSuggestionsDonne(
     val mauvaisesPhotos = (0..3).filter { (diag.inconnus[it] ?: 0) >= SEUIL_MAUVAISE_PHOTO }.toSet()
     for (i in mauvaisesPhotos) {
         val nbQ = diag.inconnus[i] ?: 0
-        actions.add("${joueurs[i]} : reprendre la photo ($nbQ ? ) — vérifier rotation 📷")
+        // 18/10/2026 : "vérifier rotation" retiré — c'est fait automatiquement maintenant (demande de Marco).
+        actions.add(SuggestionAction("${joueurs[i]} : reprendre la photo ($nbQ ? ) 📷"))
     }
     // Si TOUTES les mains photographiées sont mauvaises, inutile d'aller plus loin
     if (mauvaisesPhotos.size == (0..3).count { diag.comptes[it] > 0 }) return actions
 
-    // Cartes candidates pour les remplacements (absentes des 52 cartes connues)
-    fun candidats(): String = when {
-        diag.manquantes.isEmpty() -> ""
-        diag.manquantes.size == 1 -> " par ${formatCodeCarte(diag.manquantes[0])}"
-        else -> " par ${diag.manquantes.take(3).joinToString(" ou ") { formatCodeCarte(it) }}"
-    }
+    // Cartes candidates pour les remplacements (codes bruts, absents des 52 cartes connues) -
+    // affichées en mini-cartes cliquables dès qu'il y en a au moins une (voir AfficherSuggestion).
+    // 18/10/2026 : toutes les cartes manquantes sont proposées (plus de limite à 3) — demande de
+    // Marco, qui voulait voir l'ensemble des candidats possibles, pas seulement les 3 premiers.
+    val candidatsRaw: List<String> = diag.manquantes
 
     // ── 2. Doublons intra-main (même carte 2× dans la même main) ─────────────
     // Ex: RP détecté 2× dans Nord.
@@ -541,9 +809,14 @@ private fun calculerSuggestionsDonne(
         if (i in mauvaisesPhotos) continue
         codes.forEach { code ->
             if (diag.comptes[i] > 13)
-                actions.add("Supprimer un ${formatCodeCarte(code)} de ${joueurs[i]}")
+                actions.add(SuggestionAction("${joueurs[i]} : supprimer un ${formatCodeCarte(code)}"))
             else
-                actions.add("Remplacer ${formatCodeCarte(code)} de ${joueurs[i]}${candidats()}")
+                actions.add(SuggestionAction(
+                    texte         = joueurs[i],
+                    joueurIdx     = i,
+                    ancienneCarte = code,
+                    candidats     = candidatsRaw
+                ))
         }
     }
 
@@ -561,9 +834,14 @@ private fun calculerSuggestionsDonne(
             else -> mainsValides.firstOrNull { diag.comptes[it] != 13 } ?: mainsValides[0]
         }
         if (diag.comptes[mainAFixer] > 13)
-            actions.add("Supprimer ${formatCodeCarte(code)} de ${joueurs[mainAFixer]}")
+            actions.add(SuggestionAction("${joueurs[mainAFixer]} : supprimer ${formatCodeCarte(code)}"))
         else
-            actions.add("Remplacer ${formatCodeCarte(code)} de ${joueurs[mainAFixer]}${candidats()}")
+            actions.add(SuggestionAction(
+                texte         = joueurs[mainAFixer],
+                joueurIdx     = mainAFixer,
+                ancienneCarte = code,
+                candidats     = candidatsRaw
+            ))
     }
 
     // ── 4. "?" avec candidates identifiables ──────────────────────────────────
@@ -571,11 +849,15 @@ private fun calculerSuggestionsDonne(
     // quelles cartes manquent du jeu complet.
     val mainsAvecQ = (0..3).filter { it !in mauvaisesPhotos && (diag.inconnus[it] ?: 0) > 0 }
     for (i in mainsAvecQ) {
-        val cand = candidats()
-        if (cand.isNotEmpty())
-            actions.add("Remplacer ? de ${joueurs[i]}$cand")
+        if (candidatsRaw.isNotEmpty())
+            actions.add(SuggestionAction(
+                texte         = joueurs[i],
+                joueurIdx     = i,
+                ancienneCarte = "?",
+                candidats     = candidatsRaw
+            ))
         else
-            actions.add("Identifier carte(s) inconnue(s) de ${joueurs[i]}")
+            actions.add(SuggestionAction("${joueurs[i]} : identifier carte(s) inconnue(s)"))
     }
 
     // ── 5. Compte incorrect sans explication connue ───────────────────────────
@@ -586,10 +868,80 @@ private fun calculerSuggestionsDonne(
         val nb = diag.comptes[i]
         if (nb > 0 && nb != 13 && !diag.doublonsIntra.containsKey(i) &&
             diag.doublonsInter.none { it.value.contains(i) } && (diag.inconnus[i] ?: 0) == 0)
-            actions.add("${joueurs[i]} : ${nb}/13 — vérifier la photo")
+            actions.add(SuggestionAction("${joueurs[i]} : ${nb}/13 — vérifier la photo"))
     }
 
-    return actions
+    // ── Tri : "reprendre la photo" d'abord (bloquant, à régler avant le reste), puis
+    // Nord, Est, Sud, Ouest (ordre de joueurs) — demande de Marco du 18/10/2026.
+    return actions.sortedWith(
+        compareByDescending<SuggestionAction> { it.texte.contains("reprendre la photo") }
+            .thenBy { s -> joueurs.indexOfFirst { s.texte == it || s.texte.startsWith("$it :") } }
+    )
+}
+
+// 26/08/2026 : affiche une suggestion — texte seul, ou texte + boutons cliquables SUR LA MÊME
+// LIGNE pour appliquer directement un candidat (remplace la carte dans cartesCodes sans
+// repasser par le clavier) : nom du joueur, ancienne carte (style mini-carte : valeur au-dessus
+// du symbole, comme dans la grille des mains), une flèche, puis TOUS les candidats possibles
+// (mêmes mini-cartes, cliquables) dans une rangée qui défile horizontalement si besoin.
+// 18/10/2026 : refonte demandée par Marco — plus de mot "remplacer" (gain de place), ancienne
+// carte et candidats en mini-cartes (comme sur les mains) au lieu de texte inline, et affichage
+// de toutes les cartes manquantes (plus de limite à 3, voir calculerSuggestionsDonne).
+@Composable
+fun AfficherSuggestion(s: SuggestionAction, fontSize: androidx.compose.ui.unit.TextUnit, cardWidthDp: Float = 30f, onCandidatClique: (String) -> Unit) {
+    if (s.candidats.isNotEmpty() && s.joueurIdx != null && s.ancienneCarte != null) {
+        val cardH = cardWidthDp * 1.5f
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(s.texte, color = Color.Black, fontSize = fontSize, fontWeight = FontWeight.Bold)
+            MiniCarteSuggestion(s.ancienneCarte, cardWidthDp, cardH)
+            Text("→", color = Color.Black, fontSize = fontSize, fontWeight = FontWeight.Bold)
+            Row(
+                modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                s.candidats.forEach { candidat ->
+                    MiniCarteSuggestion(candidat, cardWidthDp, cardH, onClick = { onCandidatClique(candidat) })
+                }
+            }
+        }
+    } else {
+        TextSuites(s.texte, color = Color.Black, fontSize = fontSize, fontWeight = FontWeight.Bold)
+    }
+}
+
+// Mini-carte pour les suggestions : même style que les cartes des mains (CardSlotPhoto) — fond
+// crème, coins arrondis côté gauche — en largeur identique aux cartes des mains et moins haute.
+// 18/10/2026 : remplace l'ancien texte inline "10♦" et les gros boutons carrés gris (jugés trop
+// larges) — demande de Marco.
+@Composable
+fun MiniCarteSuggestion(code: String, widthDp: Float, heightDp: Float, onClick: (() -> Unit)? = null) {
+    val isHole = code == "?" || code.length < 2
+    val cardShape = RoundedCornerShape(topStart = 5.dp, topEnd = 0.dp, bottomEnd = 0.dp, bottomStart = 5.dp)
+    Box(
+        modifier = Modifier
+            .width(widthDp.dp).height(heightDp.dp)
+            .clip(cardShape)
+            .background(if (isHole) Color(0xFFE8E8E8) else Color(0xFFFFF9E6))
+            .border(1.dp, Color(0xFFBBBBBB), cardShape)
+            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier),
+        contentAlignment = Alignment.Center
+    ) {
+        if (isHole) {
+            Text("?", color = Color.LightGray, fontWeight = FontWeight.ExtraBold, fontSize = (heightDp * 0.4f).coerceIn(12f, 18f).sp)
+        } else {
+            val valeur   = code.dropLast(1)
+            val couleur  = code.last().toString()
+            val symColor = when (couleur) { "C", "K" -> Color(0xFFB71C1C); else -> Color.Black }
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(valeur, fontWeight = FontWeight.ExtraBold, fontSize = (heightDp * 0.34f).coerceIn(11f, 17f).sp, color = Color.Black)
+                SuiteSymbol(couleur = couleur, color = symColor, sizeDp = (heightDp * 0.26f).coerceIn(9f, 15f))
+            }
+        }
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -636,7 +988,7 @@ private enum class EtapeBatch { CAPTURE, ATTENTE, CORRECTION }
 fun AffichageMainsBatchScreen(
     numeroDonne: Int,
     demarrerDirectement: Boolean = false,
-    initialModele: String = "YOLO11",
+    initialModele: String = "YOLO11_V30",
     initialRotation90: Boolean = false,
     initialCartes: List<List<String>>? = null,
     onRetour: () -> Unit,
@@ -647,7 +999,9 @@ fun AffichageMainsBatchScreen(
     val joueurs = listOf("Nord", "Est", "Sud", "Ouest")
 
     var etape          by remember { mutableStateOf(if (initialCartes != null) EtapeBatch.CORRECTION else EtapeBatch.CAPTURE) }
-    var modele         by remember { mutableStateOf(when (initialModele) { "YOLO11" -> ModelePhoto.YOLO11; else -> ModelePhoto.ROBOFLOW }) }
+    var modele         by remember { mutableStateOf(when (initialModele) {
+        "YOLO11" -> ModelePhoto.YOLO11; else -> ModelePhoto.YOLO11_V30
+    }) }
     var modeleExpanded by remember { mutableStateOf(false) }
     var rotation90     by remember { mutableStateOf(initialRotation90) }
     var rotation90CW   by remember { mutableStateOf(false) }
@@ -662,6 +1016,19 @@ fun AffichageMainsBatchScreen(
     val cartesCodes  = remember { List(4) { i -> mutableStateListOf<String>().also { list -> initialCartes?.getOrNull(i)?.forEach { list.add(it) } } } }
     val confidences  = remember { List(4) { mutableStateMapOf<String, Float>() } }
 
+    // 24/11/2026 (demande de Marco) : même visualiseur "photo + box détectées" que l'écran en
+    // cours de tournoi (PhotoSaisieContent), porté ici pour pouvoir enchaîner des dizaines de
+    // mains rapidement et retester la pression mémoire du bug du 23/11 (toutes cartes "?").
+    val boxesParMain   = remember { mutableStateListOf<List<Yolo11Detector.CardBox>>(emptyList(), emptyList(), emptyList(), emptyList()) }
+    val bitmapsParMain = remember { mutableStateListOf<Bitmap?>(null, null, null, null) }
+    var joueurApercuBoxes by remember { mutableStateOf(-1) }
+
+    // 28/11/2026 (demande de Marco) : détecteur ONNX mis en cache (comme PhotoSaisieContent) -
+    // création de session mesurée à ~800-1000ms, inutile de la refaire à chaque main alors que
+    // les 4 mains d'une même donne utilisent le même modèle.
+    var yolo11       by remember { mutableStateOf<Yolo11Detector?>(null) }
+    var yolo11V30    by remember { mutableStateOf<Yolo11Detector?>(null) }
+
     // État correction
     var joueurActif     by remember { mutableStateOf(0) }
     var selectedCardIdx by remember { mutableStateOf(-1) }
@@ -671,7 +1038,12 @@ fun AffichageMainsBatchScreen(
     var forceNewCode     by remember { mutableStateOf<String?>(null) }
     var forceAvert       by remember { mutableStateOf("") }
     var correctionAutoMsgs    by remember { mutableStateOf<List<String>>(emptyList()) }
-    var autoCorrigesCodes by remember { mutableStateOf(emptySet<String>()) }
+    // 26/08/2026 : suivi par POSITION (main, index) et non plus par simple code — un Set<String>
+    // de codes marquait "auto-corrigé" TOUTE occurrence future de ce code n'importe où dans la
+    // donne, y compris un doublon sans rapport apparu plus tard dans une autre main (bug signalé
+    // par Marco : la main la plus confiante d'un doublon inter-mains restait orange au lieu de
+    // redevenir blanche, à cause de ce chevauchement).
+    var autoCorrigesPositions by remember { mutableStateOf(emptySet<Pair<Int, Int>>()) }
     var avertissementsCapture by remember { mutableStateOf<List<String>>(emptyList()) }
     var captureManuelle       by remember { mutableStateOf(false) }
 
@@ -706,7 +1078,7 @@ fun AffichageMainsBatchScreen(
         // Pas de tri — la carte reste à sa position physique sur la table
         cartesCodes[hIdx].clear()
         cartesCodes[hIdx].addAll(list)
-        autoCorrigesCodes = autoCorrigesCodes + manquantes.toSet()
+        autoCorrigesPositions = autoCorrigesPositions + positionsRemplies.map { hIdx to it }
         return if (manquantes.size == 1)
             "✅ ${formatCodeCarte(manquantes[0])} auto-identifiée dans ${joueurs[hIdx]}"
         else
@@ -761,7 +1133,7 @@ fun AffichageMainsBatchScreen(
         // Pas de tri — la carte remplacée reste à sa position physique sur la table
         cartesCodes[mainsCorrige].clear()
         cartesCodes[mainsCorrige].addAll(list)
-        autoCorrigesCodes = autoCorrigesCodes + manquante
+        autoCorrigesPositions = autoCorrigesPositions + (mainsCorrige to pos)
         return "✅ ${formatCodeCarte(codeDoublon)} → ${formatCodeCarte(manquante)} dans ${joueurs[mainsCorrige]} (erreur unique)" to (mainsCorrige to pos)
     }
 
@@ -789,6 +1161,19 @@ fun AffichageMainsBatchScreen(
             if (manquantesLog.isNotEmpty()) Log.d(tag, "  Manquantes des 52 : ${manquantesLog.joinToString()}")
             else Log.d(tag, "  52 cartes : aucune manquante")
             etape = EtapeBatch.CORRECTION
+        }
+    }
+
+    // 04/09/2026 : reprise d'une seule photo DEPUIS l'écran CORRECTION (pas la 1ère analyse
+    // des 4 mains) - la chaîne "dernière erreur évidente" (autoCorrigerErreurUnique) ne se
+    // relançait alors pas : seules la correction manuelle au clavier et le clic sur une
+    // suggestion la relançaient (cf. appliquerCode/appliquerCandidat plus haut, corrigé le
+    // 26/08 pour un bug identique). Signalé par Marco (4♠ dupliqué Nord/Sud, 4♣ manquant,
+    // resté non corrigé après une reprise de photo).
+    LaunchedEffect(analyseTerminee[0], analyseTerminee[1], analyseTerminee[2], analyseTerminee[3]) {
+        if (etape == EtapeBatch.CORRECTION && analyseTerminee.all { it }) {
+            autoCorrigerParElimination()?.let { correctionAutoMsgs = correctionAutoMsgs + it }
+            autoCorrigerErreurUnique()?.let { (msg, _) -> correctionAutoMsgs = correctionAutoMsgs + msg }
         }
     }
 
@@ -826,8 +1211,23 @@ fun AffichageMainsBatchScreen(
             list[selectedCardIdx] = code
             cartesCodes[joueurActif].clear()
             cartesCodes[joueurActif].addAll(list)
-            val codeAvant = cartesCodes[joueurActif].getOrNull(selectedCardIdx)
-        if (codeAvant != null) autoCorrigesCodes = autoCorrigesCodes - codeAvant
+            autoCorrigesPositions = autoCorrigesPositions - (joueurActif to selectedCardIdx)
+        }
+        autoCorrigerParElimination()?.let { correctionAutoMsgs = correctionAutoMsgs + it }
+        autoCorrigerErreurUnique()?.let { (msg, _) -> correctionAutoMsgs = correctionAutoMsgs + msg }
+    }
+
+    // 26/08/2026 : applique un candidat cliqué depuis une suggestion (AfficherSuggestion),
+    // puis enchaîne sur la même chaîne d'auto-correction que le clavier (appliquerCode
+    // ci-dessus) - sans ça, la dernière correction évidente (1 doublon + 1 carte manquante
+    // restants) ne se faisait pas automatiquement après avoir cliqué 3 boutons de suite
+    // (signalé par Marco).
+    fun appliquerCandidat(joueurIdx: Int, ancienneCarte: String, candidat: String) {
+        val liste = cartesCodes[joueurIdx]
+        val idx = liste.indexOf(ancienneCarte)
+        if (idx >= 0) {
+            liste[idx] = candidat
+            autoCorrigesPositions = autoCorrigesPositions - (joueurIdx to idx)
         }
         autoCorrigerParElimination()?.let { correctionAutoMsgs = correctionAutoMsgs + it }
         autoCorrigerErreurUnique()?.let { (msg, _) -> correctionAutoMsgs = correctionAutoMsgs + msg }
@@ -851,30 +1251,108 @@ fun AffichageMainsBatchScreen(
 
     fun diagnostiquer() = diagnostiquerDonne(cartesCodes)
 
-    fun calculerErreurs(diag: DiagnosticDonne)     = calculerErreursDonne(diag, joueurs)
+    fun calculerErreurs(diag: DiagnosticDonne)     = calculerErreursDonne(diag, joueurs, confidences)
 
     fun calculerSuggestions(diag: DiagnosticDonne) = calculerSuggestionsDonne(diag, joueurs, confidences)
     fun calculerSuspects(diag: DiagnosticDonne)    = calculerSuspectsDonne(diag, cartesCodes, confidences)
 
     // Lance l'analyse d'un joueur en arrière-plan (détecteur créé + fermé dans la coroutine)
+    // 28/11/2026 (demande de Marco) : chronos détaillés par phase (tag "BridgeChrono") + fusion
+    // des 2 appels redondants par photo (detectBoxes+detect() en local, 2 requêtes réseau
+    // identiques pour Roboflow) qui faisaient tourner le modèle/l'API 2 fois pour le même
+    // résultat (une fois pour le visualiseur "👁 Box", une fois pour les codes).
     fun lancerAnalyse(idx: Int) {
         scope.launch {
             val file = photoFiles[idx]
+            var bmpPourVisualiseur: Bitmap? = null
+            var boxesPourVisualiseur: List<Yolo11Detector.CardBox> = emptyList()
+            val tDebut = System.currentTimeMillis()
             val (codes, conf) = if (file != null) withContext(Dispatchers.IO) {
-                var bmp = loadBitmapExif(file) ?: return@withContext List(13) { "?" } to emptyMap<String, Float>()
-                if (rotation90) bmp = pivoter90CCW(bmp) else if (rotation90CW) bmp = pivoter90CW(bmp)
-                when (modele) {
-                    ModelePhoto.ROBOFLOW -> analyserRoboflow(bmp)
-                    ModelePhoto.YOLO11   -> {
-                        val det = try { Yolo11Detector(context) } catch (_: Exception) { null }
-                        if (det == null) List(13) { "?" } to emptyMap()
-                        else { val r = analyserYolo11(det, bmp); det.close(); r }
+                // 04/12/2026 (demande de Marco) : calibration de la rotation caméra par
+                // installation - voir commentaire de loadBitmapExif(). Isolé ici en fonction
+                // locale pour pouvoir tenter 2 rotations différentes lors du 1er réglage.
+                fun detecterAvecRotation(rotationDegrees: Int): Pair<List<String>, Map<String, Float>> {
+                    val bmp = loadBitmapExif(file, rotationDegrees) ?: return List(13) { "?" } to emptyMap()
+                    val tPhoto = System.currentTimeMillis()
+                    Log.d("BridgeChrono", "Main $idx [$modele] chargement photo (${bmp.width}x${bmp.height}, rotation=$rotationDegrees°) : ${tPhoto - tDebut}ms")
+                    bmpPourVisualiseur = bmp
+                    val resultat = when (modele) {
+                        ModelePhoto.YOLO11   -> {
+                            // 21/11/2026 : modèle PAR DÉFAUT - YOLOv11 MEDIUM entraîné sur v29 (640x480,
+                            // promu après confirmation de Marco en session).
+                            // 22/11/2026 : seul modèle local restant - v21/small/v11/v12 retirés
+                            // (constantes ET fichiers .onnx) pour réduire la taille de l'APK distribué.
+                            // 28/11/2026 (demande de Marco) : détecteur mis en cache (yolo11) au lieu
+                            // d'être créé/fermé à chaque main - la création de session coûtait ~800-
+                            // 1000ms, inutile de la refaire 4 fois pour la même donne.
+                            val tAvantDet = System.currentTimeMillis()
+                            val det = yolo11 ?: try {
+                                Yolo11Detector(context, Yolo11Detector.MODEL_FILE_MEDIUM_V29, inputHeight = 480).also { yolo11 = it }
+                            } catch (_: Exception) { null }
+                            val tApresCreation = System.currentTimeMillis()
+                            Log.d("BridgeChrono", "Main $idx [YOLO11] récupération détecteur (création si 1ère main) : ${tApresCreation - tAvantDet}ms")
+                            if (det == null) List(13) { "?" } to emptyMap()
+                            else {
+                                val boxes = try { det.detectBoxes(bmp) } catch (_: Exception) { emptyList() }
+                                val tApresInference = System.currentTimeMillis()
+                                Log.d("BridgeChrono", "Main $idx [YOLO11] inférence (detectBoxes, 1 seul passage) : ${tApresInference - tApresCreation}ms")
+                                boxesPourVisualiseur = boxes
+                                analyserDetectionsLocales(boxes.map { Triple(it.code, it.cx, it.confidence) })
+                            }
+                        }
+                        ModelePhoto.YOLO11_V30 -> {
+                            // 26/11/2026 (demande de Marco) : modèle de test entraîné sur le dataset v30
+                            // (640x480 + augmentation), entraînement Colab terminé le 22/11 - voir
+                            // MODEL_FILE_MEDIUM_V30.
+                            // 28/11/2026 : détecteur mis en cache (yolo11V30), voir commentaire ci-dessus.
+                            val tAvantDet = System.currentTimeMillis()
+                            val det = yolo11V30 ?: try {
+                                Yolo11Detector(context, Yolo11Detector.MODEL_FILE_MEDIUM_V30, inputHeight = 480).also { yolo11V30 = it }
+                            } catch (_: Exception) { null }
+                            val tApresCreation = System.currentTimeMillis()
+                            Log.d("BridgeChrono", "Main $idx [YOLO11_V30] récupération détecteur (création si 1ère main) : ${tApresCreation - tAvantDet}ms")
+                            if (det == null) List(13) { "?" } to emptyMap()
+                            else {
+                                val boxes = try { det.detectBoxes(bmp) } catch (_: Exception) { emptyList() }
+                                val tApresInference = System.currentTimeMillis()
+                                Log.d("BridgeChrono", "Main $idx [YOLO11_V30] inférence (detectBoxes, 1 seul passage) : ${tApresInference - tApresCreation}ms")
+                                boxesPourVisualiseur = boxes
+                                analyserDetectionsLocales(boxes.map { Triple(it.code, it.cx, it.confidence) })
+                            }
+                        }
+                    }
+                    Log.d("BridgeChrono", "Main $idx [$modele] analyse complète (hors chargement photo) : ${System.currentTimeMillis() - tPhoto}ms")
+                    return resultat
+                }
+
+                val rotationCalibree = rotationCalibreeOuNull(context)
+                if (rotationCalibree != null) {
+                    detecterAvecRotation(rotationCalibree)
+                } else {
+                    val rotationDepart = rotationInitialeDepuisExif(file)
+                    val (codes1, conf1) = detecterAvecRotation(rotationDepart)
+                    if (!rotationCalibrationEstMauvaise(codes1)) {
+                        enregistrerRotationCalibree(context, rotationDepart)
+                        codes1 to conf1
+                    } else {
+                        val rotationAlternative = if (rotationDepart == 0) 90 else 0
+                        val (codes2, conf2) = detecterAvecRotation(rotationAlternative)
+                        if (!rotationCalibrationEstMauvaise(codes2)) {
+                            enregistrerRotationCalibree(context, rotationAlternative)
+                            codes2 to conf2
+                        } else {
+                            alerteMsg = "Impossible de régler automatiquement l'orientation de la caméra sur cet appareil (2 essais, aucun satisfaisant). Reprends une photo bien éclairée, cartes bien à plat."
+                            codes2 to conf2
+                        }
                     }
                 }
             } else List(13) { "?" } to emptyMap()
             cartesCodes[idx].clear(); cartesCodes[idx].addAll(codes)
             confidences[idx].clear(); confidences[idx].putAll(conf)
+            boxesParMain[idx] = boxesPourVisualiseur
+            bitmapsParMain[idx] = bmpPourVisualiseur
             analyseTerminee[idx] = true
+            Log.d("BridgeChrono", "Main $idx [$modele] TOTAL : ${System.currentTimeMillis() - tDebut}ms")
         }
     }
 
@@ -892,9 +1370,20 @@ fun AffichageMainsBatchScreen(
         capturedPhotoFile = File.createTempFile("bridge_batch_", ".jpg", context.cacheDir)
         cameraOuverte = true
     }
+
+    // 01/12/2026 : même correctif que PhotoSaisieContent (bug Huawei WRITE_EXTERNAL_STORAGE).
+    val permissionStockageLauncherBatch = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT <= 28 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+        ) {
+            permissionStockageLauncherBatch.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        }
+    }
+
     fun reprendreCapture() {
         for (i in 0..3) { analyseTerminee[i] = false; cartesCodes[i].clear(); confidences[i].clear(); photoFiles[i] = null }
-        joueurCourant = 0; cameraAnnulee = false; correctionAutoMsgs = emptyList(); autoCorrigesCodes = emptySet(); avertissementsCapture = emptyList()
+        joueurCourant = 0; cameraAnnulee = false; correctionAutoMsgs = emptyList(); autoCorrigesPositions = emptySet(); avertissementsCapture = emptyList()
         tempsDebut = 0L; dureeMsAnalyse = 0L
         selectedCardIdx = -1; kbValue = ""; kbSuit = ""
         etape = EtapeBatch.CAPTURE
@@ -928,10 +1417,7 @@ fun AffichageMainsBatchScreen(
 
                     // ── Barre CAPTURE ──────────────────────────────────────────
                     EtapeBatch.CAPTURE -> Row(Modifier.fillMaxWidth().background(Color(0xFF1B5E20)).padding(8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clickable { onRetour() }.padding(8.dp)) {
-                            Box(Modifier.size(48.dp).background(Color.Red, CircleShape), contentAlignment = Alignment.Center) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = Color.White, modifier = Modifier.size(26.dp)) }
-                            Text("Retour", color = Color.Red, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        }
+                        BoutonRetour(onClick = onRetour, modifier = Modifier.padding(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             // Bouton photo : caméra fermée ET (mode manuel OU photo annulée)
                             if (!cameraOuverte && (!demarrerDirectement || cameraAnnulee)) {
@@ -958,32 +1444,12 @@ fun AffichageMainsBatchScreen(
                     }
 
                     // ── Barre CORRECTION ───────────────────────────────────────
-                    EtapeBatch.CORRECTION -> Column(Modifier.fillMaxWidth().background(Color(0xFF1B5E20))) {
-                        val batchActions = calculerSuggestions(diagnostiquer())
-                        if (batchActions.isNotEmpty()) {
-                            Column(Modifier.fillMaxWidth().background(Color(0xFFBF360C)).padding(horizontal = 10.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                batchActions.forEach { Text(buildTextAvecSymboles("▶ $it"), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-                            }
-                        } else {
-                            Text("✅ Donne prête", color = Color(0xFF80CBC4), fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 3.dp))
-                        }
-                        if (selectedCardIdx < 0) {
-                            Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clickable { onRetour() }.padding(8.dp)) {
-                                    Box(Modifier.size(48.dp).background(Color.Red, CircleShape), contentAlignment = Alignment.Center) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = Color.White, modifier = Modifier.size(26.dp)) }
-                                    Text("Retour", color = Color.Red, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                }
-                                if (toutesCompletes) {
-                                    Button(
-                                        onClick = { onEnregistrer(cartesCodes.map { codes -> codes.map { Carte.fromCode(it) } }) },
-                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1565C0))
-                                    ) { Text("Enregistrer la donne", fontWeight = FontWeight.Bold, color = Color.White) }
-                                } else {
-                                    Text("${(0..3).count { mainComplete(it) }} / 4 mains complètes", color = Color.White, fontSize = 13.sp)
-                                }
-                            }
-                        }
-                        if (selectedCardIdx >= 0) {
+                    // 18/10/2026 : la liste des suggestions + le bouton "Enregistrer" sont passés
+                    // dans le contenu principal (juste après la dernière main) pour être collés aux
+                    // mains au lieu d'être plaqués en bas de l'écran avec un grand vide entre les
+                    // deux - demande de Marco. Il ne reste ici que le clavier (visible seulement
+                    // quand une carte est sélectionnée).
+                    EtapeBatch.CORRECTION -> if (selectedCardIdx >= 0) {
                             Column(Modifier.fillMaxWidth().background(Color(0xFF2E7D32)).padding(horizontal = 6.dp, vertical = 4.dp)) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                                     valRow1.forEach { v -> Button(onClick = { kbValue = v }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = if (kbValue == v) Color(0xFFFFD54F) else Color(0xFF37474F)), contentPadding = PaddingValues(horizontal = 2.dp, vertical = 5.dp)) { Text(v, color = if (kbValue == v) Color.Black else Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold) } }
@@ -1026,24 +1492,31 @@ fun AffichageMainsBatchScreen(
                                 }
                             }
                         }
-                    }
                 }
             }
         ) { innerPadding ->
             Column(Modifier.padding(innerPadding).fillMaxSize().background(Color(0xFF0B6623)).padding(horizontal = 8.dp, vertical = 4.dp)) {
                 if (BuildConfig.DEBUG) Text("[ Saisie photo donne (batch) ]", color = Color(0xFFFFEB3B), fontWeight = FontWeight.Bold, fontSize = 11.sp)
 
-                // Ligne 1 : Modèle + chrono + N° donne
+                // Ligne 1 : Modèle + Retour (pendant la correction) + chrono + N° donne
                 Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Modèle :", color = Color.White, fontSize = 12.sp, modifier = Modifier.padding(end = 6.dp))
                     Box {
                         OutlinedButton(onClick = { modeleExpanded = true }, colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White), border = BorderStroke(1.dp, Color.White), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
-                            Text(when (modele) { ModelePhoto.YOLO11 -> "YOLOv11s ⚡"; else -> "Roboflow ☁" }, fontSize = 12.sp)
+                            Text(when (modele) {
+                                ModelePhoto.YOLO11 -> "YOLOv11m v29 🧪⚡"; else -> "YOLOv11m v30 ⚡"
+                            }, fontSize = 12.sp)
                         }
                         DropdownMenu(expanded = modeleExpanded, onDismissRequest = { modeleExpanded = false }) {
-                            DropdownMenuItem(text = { Text("YOLOv11s ⚡ (local)") }, onClick = { modele = ModelePhoto.YOLO11; modeleExpanded = false })
-                            DropdownMenuItem(text = { Text("Roboflow ☁ (web)") }, onClick = { modele = ModelePhoto.ROBOFLOW; modeleExpanded = false })
+                            DropdownMenuItem(text = { Text("YOLOv11m v30 ⚡ (par défaut)") }, onClick = { modele = ModelePhoto.YOLO11_V30; modeleExpanded = false })
+                            DropdownMenuItem(text = { Text("YOLOv11m v29 🧪⚡ (test local)") }, onClick = { modele = ModelePhoto.YOLO11; modeleExpanded = false })
                         }
+                    }
+                    // 18/10/2026 : Retour affiché ici (après Modèle) pendant la correction — il
+                    // prenait de la place sur la zone des corrections en bas. Rond rouge comme
+                    // avant, demande de Marco.
+                    if (etape == EtapeBatch.CORRECTION) {
+                        BoutonRetour(onClick = onRetour, modifier = Modifier.padding(start = 10.dp), size = 34.dp)
                     }
                     Spacer(Modifier.weight(1f))
                     if (dureeMsAnalyse > 0L) {
@@ -1066,7 +1539,14 @@ fun AffichageMainsBatchScreen(
                         val isYellow    = (etape == EtapeBatch.CORRECTION && estActif) || (etape == EtapeBatch.CAPTURE && estJoueurCourant)
                         Button(
                             onClick = {
-                                captureManuelle = true
+                                // 28/11/2026 (demande de Marco) : pendant la capture initiale, cliquer
+                                // sur N'IMPORTE LEQUEL des 4 boutons démarre la même rafale qu'avant
+                                // (enchaînement auto photo→photo), juste à partir de ce joueur - utile
+                                // si un joueur en particulier n'a pas encore étalé ses cartes (ex.
+                                // commencer par Est si Nord n'est pas prêt). Pendant la correction,
+                                // ce bouton reprend une seule main ponctuellement (comportement
+                                // inchangé, pas de rafale).
+                                captureManuelle = etape != EtapeBatch.CAPTURE
                                 joueurCourant = idx; joueurActif = idx
                                 selectedCardIdx = -1; kbValue = ""; kbSuit = ""
                                 lancerCamera()
@@ -1103,6 +1583,22 @@ fun AffichageMainsBatchScreen(
                     }
                 }
 
+                // 24/11/2026 (demande de Marco) : rangée "👁 Box" comme sur l'écran en cours de
+                // tournoi - revoir la photo + les box détectées par main, une fois analysées.
+                if (etape == EtapeBatch.CORRECTION && boxesParMain.any { it.isNotEmpty() }) {
+                    Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        joueurs.forEachIndexed { idx, _ ->
+                            Button(
+                                onClick = { joueurApercuBoxes = idx },
+                                enabled = boxesParMain[idx].isNotEmpty() && bitmapsParMain[idx] != null,
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF455A64)),
+                                contentPadding = PaddingValues(horizontal = 2.dp, vertical = 3.dp)
+                            ) { Text("👁 Box", fontSize = 11.sp) }
+                        }
+                    }
+                }
+
                 when (etape) {
 
                     // ── CAPTURE ────────────────────────────────────────────────
@@ -1114,10 +1610,10 @@ fun AffichageMainsBatchScreen(
                                 else          -> Text("Cliquez sur un joueur pour photographier sa main.", color = Color(0xFFB3E5FC), fontSize = 13.sp)
                             }
                             if (avertissementsCapture.isNotEmpty()) {
-                                Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0xFFB71C1C))) {
-                                    Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text("⚠️ Doublons entre mains :", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                        avertissementsCapture.forEach { msg -> Text(buildTextAvecSymboles("• $msg"), color = Color.White, fontSize = 12.sp) }
+                                Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0xFF8D4040))) {
+                                    Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Text("⚠️ Doublons entre mains :", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                        avertissementsCapture.forEach { msg -> TextSuites("• $msg", color = Color.White, fontSize = 14.sp) }
                                     }
                                 }
                             }
@@ -1149,9 +1645,13 @@ fun AffichageMainsBatchScreen(
                             }
                             if (toutesAnalysees) {
                                 if (actionsAttentePreview.isNotEmpty()) {
-                                    Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0xFFE65100))) {
-                                        Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            actionsAttentePreview.forEach { Text(buildTextAvecSymboles("▶ $it"), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+                                    Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                                        Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            actionsAttentePreview.forEach { s ->
+                                                AfficherSuggestion(s, 17.sp) { candidat ->
+                                                    if (s.joueurIdx != null && s.ancienneCarte != null) appliquerCandidat(s.joueurIdx, s.ancienneCarte, candidat)
+                                                }
+                                            }
                                         }
                                     }
                                 } else {
@@ -1160,10 +1660,10 @@ fun AffichageMainsBatchScreen(
                                     }
                                 }
                             } else if (avertissementsCapture.isNotEmpty()) {
-                                Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0xFFB71C1C))) {
-                                    Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text("⚠️ Doublons entre mains :", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                        avertissementsCapture.forEach { Text(buildTextAvecSymboles("• $it"), color = Color.White, fontSize = 12.sp) }
+                                Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0xFF8D4040))) {
+                                    Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Text("⚠️ Doublons entre mains :", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                        avertissementsCapture.forEach { TextSuites("• $it", color = Color.White, fontSize = 14.sp) }
                                     }
                                 }
                             }
@@ -1176,17 +1676,17 @@ fun AffichageMainsBatchScreen(
                         val suspects   = calculerSuspects(diag)
                         val erreurs    = calculerErreurs(diag)
                         val logActions = calculerSuggestions(diag)
-                        // Doublons intra et inter-mains → orange immédiat sur les 2 occurrences
-                        val occDoublon = mutableMapOf<String, MutableList<Pair<Int,Int>>>()
-                        for (jIdx in 0..3) cartesCodes[jIdx].forEachIndexed { i, c ->
-                            if (c != "?" && c.length >= 2) occDoublon.getOrPut(c) { mutableListOf() }.add(jIdx to i)
-                        }
-                        val erreursDoublon = occDoublon.values.filter { it.size > 1 }.flatten().toSet()
+                        // 26/08/2026 : "erreursDoublon"/"isErreur" supprimé - marquait TOUTES les
+                        // occurrences d'un doublon en orange sans tenir compte de la confiance,
+                        // court-circuitant l'exclusion (voir calculerSuspectsDonne) qui garde la
+                        // main la plus confiante blanche. "suspects"/"isSuspect" ci-dessus fait déjà
+                        // tout correctement (intra ET inter-mains) - bug signalé par Marco : les 2
+                        // mains d'un doublon inter-mains restaient orange au lieu d'une seule.
                         if (erreurs.isEmpty()) Log.d("BridgeCorrection", "[ROUGE] Aucune erreur ✅")
                         else erreurs.forEach { e -> Log.d("BridgeCorrection", "[ROUGE] $e") }
                         if (logActions.isEmpty()) Log.d("BridgeCorrection", "[ORANGE] Donne prête ✅")
-                        else logActions.forEach { a -> Log.d("BridgeCorrection", "[ORANGE] $a") }
-                        Column(Modifier.weight(1f).verticalScroll(scrollState)) {
+                        else logActions.forEach { a -> Log.d("BridgeCorrection", "[ORANGE] ${a.texte}") }
+                        Column(Modifier.fillMaxWidth().verticalScroll(scrollState)) {
                             joueurs.forEachIndexed { idx, nom ->
                                 val estActif    = joueurActif == idx
                                 val estComplet  = mainComplete(idx)
@@ -1211,7 +1711,7 @@ fun AffichageMainsBatchScreen(
                                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(0.dp)) {
                                             for (i in 0 until minOf(13, codes.size)) {
                                                 val code = codes.getOrNull(i)
-                                                CardSlotPhoto(code = code, isSelected = estActif && i == selectedCardIdx, isSuspect = i in suspects[idx], isAutoCorrige = code != null && code.length >= 2 && code in autoCorrigesCodes, isErreur = (idx to i) in erreursDoublon, onClick = {
+                                                CardSlotPhoto(code = code, isSelected = estActif && i == selectedCardIdx, isSuspect = i in suspects[idx], isAutoCorrige = (idx to i) in autoCorrigesPositions, onClick = {
                                                     if (joueurActif != idx) { joueurActif = idx; selectedCardIdx = i; kbValue = code?.let { if (it != "?" && it.length >= 2) it.dropLast(1) else "" } ?: ""; kbSuit = code?.lastOrNull()?.toString()?.takeIf { it in listOf("P","C","K","T") } ?: "" }
                                                     else if (selectedCardIdx == i) { selectedCardIdx = -1; kbValue = ""; kbSuit = "" }
                                                     else { selectedCardIdx = i; kbValue = code?.let { if (it != "?" && it.length >= 2) it.dropLast(1) else "" } ?: ""; kbSuit = code?.lastOrNull()?.toString()?.takeIf { it in listOf("P","C","K","T") } ?: "" }
@@ -1223,7 +1723,7 @@ fun AffichageMainsBatchScreen(
                                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(0.dp)) {
                                                 for (i in 13 until codes.size) {
                                                     val code = codes.getOrNull(i)
-                                                    CardSlotPhoto(code = code, isSelected = estActif && i == selectedCardIdx, isSuspect = i in suspects[idx], isAutoCorrige = code != null && code.length >= 2 && code in autoCorrigesCodes, isErreur = (idx to i) in erreursDoublon, onClick = {
+                                                    CardSlotPhoto(code = code, isSelected = estActif && i == selectedCardIdx, isSuspect = i in suspects[idx], isAutoCorrige = (idx to i) in autoCorrigesPositions, onClick = {
                                                         if (joueurActif != idx) { joueurActif = idx; selectedCardIdx = i; kbValue = code?.let { if (it != "?" && it.length >= 2) it.dropLast(1) else "" } ?: ""; kbSuit = code?.lastOrNull()?.toString()?.takeIf { it in listOf("P","C","K","T") } ?: "" }
                                                         else if (selectedCardIdx == i) { selectedCardIdx = -1; kbValue = ""; kbSuit = "" }
                                                         else { selectedCardIdx = i; kbValue = code?.let { if (it != "?" && it.length >= 2) it.dropLast(1) else "" } ?: ""; kbSuit = code?.lastOrNull()?.toString()?.takeIf { it in listOf("P","C","K","T") } ?: "" }
@@ -1236,11 +1736,76 @@ fun AffichageMainsBatchScreen(
                                 Spacer(Modifier.height(10.dp))
                             }
                         }
+                        // 18/10/2026 : zone des corrections collée directement sous la dernière
+                        // main (plus de grand vide) — déplacée ici depuis la barre du bas, demande
+                        // de Marco. Hauteur plafonnée + défilement propre (26/08/2026 : avant,
+                        // beaucoup de suggestions poussaient les 4 mains hors de l'écran visible).
+                        if (logActions.isNotEmpty()) {
+                            // Largeur des mini-cartes = largeur des cartes des mains (même formule
+                            // maxWidth/13 que la grille ci-dessus) — demande de Marco.
+                            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                                val cardWSugg = maxWidth.value / 13f
+                                Column(
+                                    Modifier.fillMaxWidth().heightIn(max = 220.dp).background(Color.White)
+                                        .verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    logActions.forEach { s ->
+                                        AfficherSuggestion(s, 18.sp, cardWSugg) { candidat ->
+                                            if (s.joueurIdx != null && s.ancienneCarte != null) appliquerCandidat(s.joueurIdx, s.ancienneCarte, candidat)
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Text("✅ Donne prête", color = Color(0xFF80CBC4), fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 3.dp))
+                        }
+                        if (selectedCardIdx < 0 && toutesCompletes) {
+                            Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                                if (logActions.isEmpty()) {
+                                    Button(
+                                        onClick = {
+                                            // 25/11/2026 (demande de Marco) : donne enregistrée → plus besoin des
+                                            // bitmaps/box en RAM (visualiseur "👁 Box"), dans TOUTES les versions.
+                                            // Fichiers photo sur disque : en debug, copiés d'abord dans la galerie
+                                            // publique (sauvegarderPhotoEnGalerie, récupérables via USB/Photos) ;
+                                            // en release, ne copie rien. Dans les deux cas, le fichier du cache
+                                            // privé est ensuite supprimé - plus besoin une fois la donne enregistrée.
+                                            joueurApercuBoxes = -1
+                                            for (i in 0..3) { bitmapsParMain[i]?.recycle(); bitmapsParMain[i] = null; boxesParMain[i] = emptyList() }
+                                            photoFiles.forEach { it?.let { f -> sauvegarderPhotoEnGalerie(context, f); f.delete() } }
+                                            for (i in 0..3) photoFiles[i] = null
+                                            onEnregistrer(cartesCodes.map { codes -> codes.map { Carte.fromCode(it) } })
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1565C0))
+                                    ) { Text("Enregistrer la donne", fontWeight = FontWeight.Bold, color = Color.White) }
+                                } else {
+                                    // 25/08/2026 : mains complètes (13 cartes chacune) mais doublons/
+                                    // corrections restants (logActions non vide) - bloque l'enregistrement
+                                    // au lieu de laisser sauvegarder une donne avec des doublons (bug
+                                    // signalé par Marco : le bouton était déjà présent malgré les doublons).
+                                    Text("⚠️ ${logActions.size} correction(s) à faire", color = Color(0xFFFFD54F), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
     }
+
+    // 24/11/2026 (demande de Marco) : même visualiseur que PhotoSaisieContent, version simplifiée
+    // (sans les suggestions cliquables - pas le même système de diagnostic sur cet écran batch).
+    if (joueurApercuBoxes in 0..3 && bitmapsParMain[joueurApercuBoxes] != null) {
+        val idxApercu = joueurApercuBoxes
+        PhotoBoxesDialog(
+            bitmap = bitmapsParMain[idxApercu]!!,
+            boxes = boxesParMain[idxApercu],
+            cartesFinales = cartesCodes[idxApercu].toList(),
+            onDismiss = { joueurApercuBoxes = -1 }
+        )
+    }
+
     // Overlay CameraX — s'affiche par-dessus l'interface, aucun bouton OK système
     if (cameraOuverte) {
         val f = capturedPhotoFile
@@ -1259,8 +1824,19 @@ fun AffichageMainsBatchScreen(
                             analyseTerminee[joueurCourant] = false
                             lancerAnalyse(joueurCourant)
                             if (!captureManuelle) {
-                                if (joueurCourant < 3) { joueurCourant++; triggerAutoCamera++ }
-                                else etape = EtapeBatch.ATTENTE
+                                // 28/11/2026 (demande de Marco) : enchaînement cyclique (modulo 4) au
+                                // lieu de s'arrêter à l'index 3 - permet de démarrer la rafale depuis
+                                // n'importe quel joueur (ex. Est→Sud→Ouest→Nord) et pas seulement
+                                // Nord→Est→Sud→Ouest. S'arrête dès que tout le monde a une photo, ou
+                                // dès que le joueur suivant en a déjà une (reprise ponctuelle démarrée
+                                // en plein milieu d'une capture déjà faite ailleurs).
+                                val suivant = (joueurCourant + 1) % 4
+                                if (photoFiles.all { it != null } || photoFiles[suivant] != null) {
+                                    etape = EtapeBatch.ATTENTE
+                                } else {
+                                    joueurCourant = suivant
+                                    triggerAutoCamera++
+                                }
                             } else {
                                 captureManuelle = false
                                 if (photoFiles.all { it != null } && etape == EtapeBatch.CAPTURE) etape = EtapeBatch.ATTENTE
@@ -1283,14 +1859,31 @@ fun AffichageMainsScreen(
     numeroDonne: Int,
     onRetour: () -> Unit,
     onEnregistrer: (List<List<Carte>>) -> Unit,
-    demarrerPhoto: Boolean = false
+    demarrerPhoto: Boolean = false,
+    // 01/12/2026 (demande de Marco) : mains déjà saisies par une équipe précédente pour cette
+    // donne (ordre Nord/Est/Sud/Ouest), si on en a trouvé - pré-remplit l'écran manuel ou photo
+    // qui s'ouvre, sans empêcher de les corriger ensuite (remplace l'ancien "bouton unique
+    // Vérification des mains" qui menait en fait vers cet écran totalement vide).
+    initialCartes: List<List<Carte>>? = null
 ) {
     val blocs = remember {
         JeuDeCartes.toutesLesCartes.chunked(13)
             .map { g -> g.map { it as Carte? }.toMutableStateList() }
             .toMutableStateList()
     }
-    val selectedHands = remember { List(4) { mutableStateListOf<Carte>() } }
+    val selectedHands = remember {
+        List(4) { i -> mutableStateListOf<Carte>().also { list -> initialCartes?.getOrNull(i)?.forEach { list.add(it) } } }
+    }
+    // Retire du pool "cartes restantes" celles déjà attribuées ci-dessus, sinon elles
+    // apparaîtraient encore sélectionnables alors qu'une main les a déjà.
+    remember {
+        if (initialCartes != null) {
+            for (bloc in blocs) for (i in bloc.indices) {
+                val c = bloc[i] ?: continue
+                if (initialCartes.any { main -> c in main }) bloc[i] = null
+            }
+        }
+    }
     val mode = remember { mutableStateOf(if (demarrerPhoto) SaisieMode.PHOTO else SaisieMode.MANUEL) }
 
     when (mode.value) {
@@ -1304,7 +1897,8 @@ fun AffichageMainsScreen(
         SaisieMode.PHOTO -> PhotoSaisieContent(
             numeroDonne   = numeroDonne,
             onRetour      = onRetour,
-            onEnregistrer = onEnregistrer
+            onEnregistrer = onEnregistrer,
+            initialCartes = initialCartes
         )
     }
 }
@@ -1316,13 +1910,14 @@ fun AffichageMainsScreen(
 private fun PhotoSaisieContent(
     numeroDonne: Int,
     onRetour: () -> Unit,
-    onEnregistrer: (List<List<Carte>>) -> Unit
+    onEnregistrer: (List<List<Carte>>) -> Unit,
+    initialCartes: List<List<Carte>>? = null
 ) {
     val context = LocalContext.current
     val scope   = rememberCoroutineScope()
     val joueurs = listOf("Nord","Est","Sud","Ouest")
 
-    var modele             by remember { mutableStateOf(ModelePhoto.YOLO11) }
+    var modele             by remember { mutableStateOf(ModelePhoto.YOLO11_V30) }
     var modeleMenuExpanded by remember { mutableStateOf(false) }
     val rotation90         = true
     val rotation90CW       = false
@@ -1336,7 +1931,14 @@ private fun PhotoSaisieContent(
     var forceNewCode            by remember { mutableStateOf<String?>(null) }
     var forceAvertissement      by remember { mutableStateOf("") }
     var yolo11                  by remember { mutableStateOf<Yolo11Detector?>(null) }
+    // 26/11/2026 (demande de Marco) : instance mise en cache séparée pour le modèle de test v30 -
+    // ne doit jamais partager `yolo11` (v29), sinon changer de modèle en cours de saisie
+    // réutiliserait par erreur l'instance du mauvais modèle.
+    var yolo11V30                by remember { mutableStateOf<Yolo11Detector?>(null) }
     var yolo11Erreur            by remember { mutableStateOf(false) }
+    // 04/12/2026 (demande de Marco) : calibration automatique de la rotation caméra par
+    // installation en échec (2 essais) - voir rotationCalibrationEstMauvaise().
+    var erreurRotation          by remember { mutableStateOf<String?>(null) }
     var joueurAutoRempliIdx     by remember { mutableStateOf<Int?>(null) }
     var codesAutoRempli         by remember { mutableStateOf<List<String>?>(null) }
     var erreursParMain          by remember { mutableStateOf<Map<Int, List<String>>>(emptyMap()) }
@@ -1345,9 +1947,27 @@ private fun PhotoSaisieContent(
     var tempsDebut              by remember { mutableStateOf(0L) }
     var dureeMsAnalyse          by remember { mutableStateOf(0L) }
     var cameraOuverte           by remember { mutableStateOf(false) }
+    // 28/11/2026 (demande de Marco) : même rafale que l'écran batch, mais cet écran
+    // (tournoi en direct) n'avait aucun enchaînement auto - un seul bouton pris = la
+    // caméra attendait un clic manuel pour le joueur suivant. Voir onPhotoPrise plus bas.
+    var triggerAutoCameraPSC    by remember { mutableStateOf(0) }
 
-    val cartesCodes = remember { List(4) { mutableStateListOf<String>() } }
+    // 01/12/2026 (demande de Marco) : pré-rempli avec les cartes déjà connues (équipe
+    // précédente) si fournies - affiché d'entrée comme "complet" (vert) sans exiger de photo,
+    // mais chaque carte reste cliquable/corrigeable exactement comme après une vraie détection.
+    val cartesCodes = remember {
+        List(4) { i -> mutableStateListOf<String>().also { list -> initialCartes?.getOrNull(i)?.forEach { c -> list.add(c.code) } } }
+    }
     val confidences = remember { List(4) { mutableStateMapOf<String, Float>() } }
+
+    // 25/11/2026 : déplacé ici (avant verifierEtEnregistrer()) - ces 4 états doivent être
+    // déclarés avant toute fonction locale qui les référence, sinon "Unresolved reference"
+    // (une fonction locale Kotlin ne voit que ce qui est déclaré AVANT elle dans le bloc,
+    // même si elle n'est appelée qu'au clic, bien plus tard à l'exécution).
+    val boxesParMain       = remember { mutableStateListOf<List<Yolo11Detector.CardBox>>(emptyList(), emptyList(), emptyList(), emptyList()) }
+    val bitmapsParMain     = remember { mutableStateListOf<Bitmap?>(null, null, null, null) }
+    var joueurApercuBoxes  by remember { mutableStateOf(-1) }
+    val fichiersPhotos     = remember { mutableStateListOf<File>() }
 
     val scrollState   = rememberScrollState()
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
@@ -1364,6 +1984,31 @@ private fun PhotoSaisieContent(
     LaunchedEffect(joueurActif) {
         val hauteurParJoueurPx = with(density) { (cardHeightDp + 30f).dp.roundToPx() }
         scrollState.animateScrollTo(joueurActif * hauteurParJoueurPx)
+    }
+
+    // 21/11/2026 (bug signalé par Marco) : "j'ai corrigé Sud ?->2P, ça aurait dû corriger
+    // automatiquement Ouest ?->4C" - la résolution croisée (resoudreOrganigrammeComplet) ne se
+    // relance que depuis traiterPhoto() (nouvelle photo) - une correction MANUELLE (clavier,
+    // clic sur une suggestion) ne la redéclenche jamais. Ce LaunchedEffect réagit à TOUT
+    // changement de cartesCodes (peu importe la cause) et complète automatiquement la dernière
+    // carte manquante dès qu'il ne reste plus qu'UNE SEULE main en déficit - même règle que
+    // l'étape 8 de l'organigramme, rejouée ici pour les corrections manuelles.
+    val signatureCartes = (0..3).joinToString("|") { cartesCodes[it].joinToString(",") }
+    LaunchedEffect(signatureCartes) {
+        // Garde : seulement une fois les 4 mains photographiées - sinon "manquantes" ne veut
+        // rien dire (3 mains vides compteraient presque toutes les cartes comme "manquantes").
+        if ((0..3).any { cartesCodes[it].isEmpty() }) return@LaunchedEffect
+        val diag = diagnostiquerDonne(cartesCodes)
+        val mainsEnDeficit = (0..3).filter { idx -> cartesCodes[idx].any { it == "?" || it.length < 2 } }
+        if (diag.manquantes.isNotEmpty() && mainsEnDeficit.size == 1) {
+            val h = mainsEnDeficit[0]
+            val l = cartesCodes[h].toMutableList()
+            var i = 0
+            for (pos in l.indices) {
+                if ((l[pos] == "?" || l[pos].length < 2) && i < diag.manquantes.size) l[pos] = diag.manquantes[i++]
+            }
+            cartesCodes[h].clear(); cartesCodes[h].addAll(l)
+        }
     }
 
     fun mainComplete(idx: Int) = cartesCodes[idx].size == 13 &&
@@ -1462,6 +2107,15 @@ private fun PhotoSaisieContent(
         if (messages.isNotEmpty()) {
             alerteDoublons = messages.joinToString("\n"); return
         }
+        // 25/11/2026 (demande de Marco) : donne enregistrée → plus besoin des bitmaps/box en RAM
+        // (visualiseur "👁 Box"), dans TOUTES les versions. Fichiers photo sur disque : en debug,
+        // copiés d'abord dans la galerie publique (sauvegarderPhotoEnGalerie, récupérables via
+        // USB/Photos) ; en release, ne copie rien. Dans les deux cas, le fichier du cache privé
+        // est ensuite supprimé - plus besoin une fois la donne enregistrée.
+        joueurApercuBoxes = -1
+        for (i in 0..3) { bitmapsParMain[i]?.recycle(); bitmapsParMain[i] = null; boxesParMain[i] = emptyList() }
+        fichiersPhotos.forEach { f -> sauvegarderPhotoEnGalerie(context, f); f.delete() }
+        fichiersPhotos.clear()
         onEnregistrer(cartesCodes.map { codes -> codes.map { Carte.fromCode(it) } })
     }
 
@@ -1499,30 +2153,112 @@ private fun PhotoSaisieContent(
     // ── Caméra — CameraX intégré (aucun bouton OK système) ───────────────────
     var capturedPhotoFile by remember { mutableStateOf<File?>(null) }
 
+    // 19/11/2026 (demande de Marco) : aperçu "photo + box détectées" façon Roboflow
+    // (module isolé, cf. PhotoBoxesViewer.kt) - analysé avec le modèle YOLO11 local.
+    // 20/11/2026 (demande de Marco) : une entrée PAR MAIN (pas juste la dernière photo prise) -
+    // permet de revoir n'importe laquelle des 4 mains sans devoir reprendre une photo, en
+    // resélectionnant simplement le joueur correspondant.
+    // (boxesParMain/bitmapsParMain/joueurApercuBoxes/fichiersPhotos déclarés plus haut, avant
+    // verifierEtEnregistrer() qui les référence - voir commentaire du 25/11/2026 là-bas.)
+    // 20/11/2026 (demande de Marco) : occurrences par classe déjà regroupées (coins fusionnés,
+    // cf. regrouperCandidatsParOccurrence) - une entrée par main, pour pouvoir comparer les 4
+    // mains entre elles (doublon/manquante) une fois les 4 photos prises.
+    // 21/11/2026 : c'est maintenant la vraie source de `cartesCodes` (plus `gapFill()`/
+    // `analyserYolo11()` pour les modèles YOLO11 locaux) - voir `traiterPhoto()`.
+    val occurrencesParMain = remember { mutableStateListOf<List<OccurrenceClasse>>(emptyList(), emptyList(), emptyList(), emptyList()) }
+
     fun traiterPhoto(file: File) {
+        fichiersPhotos.add(file)
         val idx = joueurActif
         isAnalyzing = true
         tempsDebut = System.currentTimeMillis()
         selectedCardIdx = -1; kbValue = ""; kbSuit = ""
         scope.launch {
             val (codes, conf) = withContext(Dispatchers.IO) {
-                var bmp = loadBitmapExif(file) ?: return@withContext List(13) { "?" } to emptyMap<String, Float>()
-                if (rotation90) bmp = pivoter90CCW(bmp) else if (rotation90CW) bmp = pivoter90CW(bmp)
-                when (modele) {
-                    ModelePhoto.ROBOFLOW -> analyserRoboflow(bmp)
-                    ModelePhoto.YOLO11   -> {
-                        val det = yolo11 ?: try {
-                            Yolo11Detector(context).also { yolo11 = it; yolo11Erreur = false }
-                        } catch (e: Exception) { yolo11Erreur = true; null }
-                        if (det == null) List(13) { "?" } to emptyMap() else analyserYolo11(det, bmp)
+                // 04/12/2026 (demande de Marco) : calibration de la rotation caméra par
+                // installation - voir commentaire de loadBitmapExif(). Isolé ici en fonction
+                // locale pour pouvoir tenter 2 rotations différentes lors du 1er réglage.
+                fun detecterAvecRotation(rotationDegrees: Int): Pair<List<String>, Map<String, Float>> {
+                    val bmp = loadBitmapExif(file, rotationDegrees) ?: return List(13) { "?" } to emptyMap()
+                    return when (modele) {
+                        ModelePhoto.YOLO11   -> {
+                            // 21/11/2026 : modèle PAR DÉFAUT - YOLOv11 MEDIUM entraîné sur v29 (640x480),
+                            // promu après confirmation de Marco en session (remplace v21).
+                            // 22/11/2026 : seul modèle local restant - v21/small/v11/v12 retirés
+                            // (constantes ET fichiers .onnx) pour réduire la taille de l'APK distribué.
+                            val det = yolo11 ?: try {
+                                Yolo11Detector(context, Yolo11Detector.MODEL_FILE_MEDIUM_V29, inputHeight = 480).also { yolo11 = it; yolo11Erreur = false }
+                            } catch (e: Exception) { yolo11Erreur = true; null }
+                            if (det == null) List(13) { "?" } to emptyMap() else {
+                                // 19/11/2026 : capture aussi les box complètes pour l'aperçu visuel.
+                                // 20/11/2026 : une entrée par main (idx), pas une seule variable globale.
+                                // 21/11/2026 (demande de Marco) : `cartesCodes` vient maintenant des
+                                // occurrences (resoudreUneMain), plus de `analyserYolo11()`/`gapFill()`
+                                // pour ces 2 modèles - résolution rapide 1 seule main ici, remplacée par
+                                // la résolution croisée des 4 mains juste en dessous dès qu'elles sont prêtes.
+                                boxesParMain[idx] = try { det.detectBoxes(bmp) } catch (_: Exception) { emptyList() }
+                                bitmapsParMain[idx] = bmp
+                                val occ = logTouteDetectionsBrutes(det, bmp, idx)
+                                occurrencesParMain[idx] = occ
+                                resoudreUneMain(occ)
+                            }
+                        }
+                        ModelePhoto.YOLO11_V30 -> {
+                            // 26/11/2026 (demande de Marco) : modèle de test entraîné sur le dataset v30,
+                            // instance mise en cache séparément (yolo11V30) - voir commentaire plus haut.
+                            val det = yolo11V30 ?: try {
+                                Yolo11Detector(context, Yolo11Detector.MODEL_FILE_MEDIUM_V30, inputHeight = 480).also { yolo11V30 = it; yolo11Erreur = false }
+                            } catch (e: Exception) { yolo11Erreur = true; null }
+                            if (det == null) List(13) { "?" } to emptyMap() else {
+                                boxesParMain[idx] = try { det.detectBoxes(bmp) } catch (_: Exception) { emptyList() }
+                                bitmapsParMain[idx] = bmp
+                                val occ = logTouteDetectionsBrutes(det, bmp, idx)
+                                occurrencesParMain[idx] = occ
+                                resoudreUneMain(occ)
+                            }
+                        }
                     }
-                    else -> List(13) { "?" } to emptyMap()
+                }
+
+                val rotationCalibree = rotationCalibreeOuNull(context)
+                if (rotationCalibree != null) {
+                    detecterAvecRotation(rotationCalibree)
+                } else {
+                    val rotationDepart = rotationInitialeDepuisExif(file)
+                    val (codes1, conf1) = detecterAvecRotation(rotationDepart)
+                    if (!rotationCalibrationEstMauvaise(codes1)) {
+                        enregistrerRotationCalibree(context, rotationDepart)
+                        codes1 to conf1
+                    } else {
+                        val rotationAlternative = if (rotationDepart == 0) 90 else 0
+                        val (codes2, conf2) = detecterAvecRotation(rotationAlternative)
+                        if (!rotationCalibrationEstMauvaise(codes2)) {
+                            enregistrerRotationCalibree(context, rotationAlternative)
+                            codes2 to conf2
+                        } else {
+                            erreurRotation = "Impossible de régler automatiquement l'orientation de la caméra sur cet appareil (2 essais, aucun satisfaisant). Reprends une photo bien éclairée, cartes bien à plat."
+                            codes2 to conf2
+                        }
+                    }
                 }
             }
             cartesCodes[idx].clear()
             cartesCodes[idx].addAll(codes)
             confidences[idx].clear()
             confidences[idx].putAll(conf)
+            // 21/11/2026 (demande de Marco) : dès que les 4 mains ont des occurrences (quel que soit
+            // l'ordre de photo), résolution croisée complète - remplace les 4 `cartesCodes` par le
+            // résultat de l'organigramme (doublons inter-mains réglés, cartes manquantes assignées
+            // quand une seule main est en déficit) - voir logcat tag BridgeAnalyseOccurrences pour
+            // le détail. Tant que les 4 mains ne sont pas prêtes, chaque main garde sa résolution
+            // rapide individuelle (resoudreUneMain) assignée juste au-dessus.
+            if (occurrencesParMain.none { it.isEmpty() }) {
+                val resolution = logAnalyseOccurrencesGlobales(occurrencesParMain)
+                for (i in 0..3) {
+                    cartesCodes[i].clear(); cartesCodes[i].addAll(resolution.cartesParMain[i])
+                    confidences[i].clear(); confidences[i].putAll(resolution.confidencesParMain[i])
+                }
+            }
             autocalcules = autocalcules - idx
             if (tempsDebut > 0L) dureeMsAnalyse = System.currentTimeMillis() - tempsDebut
             isAnalyzing = false
@@ -1554,6 +2290,21 @@ private fun PhotoSaisieContent(
         capturedPhotoFile = File.createTempFile("bridge_", ".jpg", context.cacheDir)
         cameraOuverte = true
     }
+
+    // 01/12/2026 (bug Huawei signalé par Marco) : sauvegarderPhotoEnGalerie() échouait
+    // silencieusement sur Android <10 (ex. Huawei legacy) faute de WRITE_EXTERNAL_STORAGE
+    // ("Permission Denial" côté MediaProvider) - demandée ici une seule fois à l'entrée de
+    // l'écran (best effort, comme le reste du mécanisme : pas de blocage si refusée).
+    val permissionStockageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT <= 28 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+        ) {
+            permissionStockageLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        }
+    }
+
+    LaunchedEffect(triggerAutoCameraPSC) { if (triggerAutoCameraPSC > 0) lancerCamera() }
 
     val valRow1 = listOf("A","R","D","V","10")
     val valRow2 = listOf("9","8","7","6","5","4","3","2")
@@ -1604,6 +2355,15 @@ private fun PhotoSaisieContent(
         )
     }
 
+    if (erreurRotation != null) {
+        AlertDialog(
+            onDismissRequest = { erreurRotation = null },
+            title = { Text("Erreur") },
+            text  = { Text(erreurRotation!!) },
+            confirmButton = { TextButton(onClick = { erreurRotation = null }) { Text("OK") } }
+        )
+    }
+
     if (alerteAutoCalc != null) {
         val idx = alerteAutoCalc!!
         AlertDialog(
@@ -1623,6 +2383,32 @@ private fun PhotoSaisieContent(
         )
     }
 
+    // 19/11/2026 (demande de Marco) : aperçu "photo + box détectées" (module isolé).
+    // 20/11/2026 : index libre (joueurApercuBoxes), indépendant du joueur actif - permet de
+    // regarder n'importe quelle main déjà photographiée via son propre bouton "👁".
+    if (joueurApercuBoxes in 0..3 && bitmapsParMain[joueurApercuBoxes] != null) {
+        val idxApercu = joueurApercuBoxes
+        PhotoBoxesDialog(
+            bitmap = bitmapsParMain[idxApercu]!!,
+            boxes = boxesParMain[idxApercu],
+            cartesFinales = cartesCodes[idxApercu].toList(),
+            // 20/11/2026 (demande de Marco) : "comme sur le résumé" - on reprend EXACTEMENT les
+            // mêmes suggestions (calculerSuggestionsDonne), filtrées à celles qui concernent
+            // cette main (joueurIdx, ou texte commençant par le nom du joueur pour les messages
+            // sans remplacement direct, ex. "Ouest : reprendre la photo").
+            suggestions = calculerSuggestionsDonne(diagnostiquerDonne(cartesCodes), joueurs, confidences)
+                .filter { it.joueurIdx == idxApercu || it.texte == joueurs[idxApercu] || it.texte.startsWith("${joueurs[idxApercu]} :") },
+            onCandidatClique = { s, candidat ->
+                if (s.joueurIdx != null && s.ancienneCarte != null) {
+                    val liste = cartesCodes[s.joueurIdx]
+                    val pos = liste.indexOf(s.ancienneCarte)
+                    if (pos >= 0) liste[pos] = candidat
+                }
+            },
+            onDismiss = { joueurApercuBoxes = -1 }
+        )
+    }
+
     Box(Modifier.fillMaxSize()) {
     EcranPleinScaffold {
         Scaffold(
@@ -1636,8 +2422,20 @@ private fun PhotoSaisieContent(
                         val photoDiag = if (toutesPhotoOk) diagnostiquerDonne(cartesCodes) else null
                         val photoActions = if (photoDiag != null) calculerSuggestionsDonne(photoDiag, joueurs, confidences) else emptyList()
                         if (photoActions.isNotEmpty()) {
-                            Column(Modifier.fillMaxWidth().background(Color(0xFFBF360C)).padding(horizontal = 10.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                photoActions.forEach { Text(buildTextAvecSymboles("▶ $it"), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                            Column(
+                                Modifier.fillMaxWidth().heightIn(max = 170.dp).background(Color.White)
+                                    .verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                photoActions.forEach { s ->
+                                    AfficherSuggestion(s, 16.sp) { candidat ->
+                                        if (s.joueurIdx != null && s.ancienneCarte != null) {
+                                            val liste = cartesCodes[s.joueurIdx]
+                                            val idx = liste.indexOf(s.ancienneCarte)
+                                            if (idx >= 0) liste[idx] = candidat
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1647,15 +2445,7 @@ private fun PhotoSaisieContent(
                         Row(Modifier.fillMaxWidth().padding(8.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.clickable { onRetour() }.padding(horizontal = 8.dp, vertical = 4.dp)
-                            ) {
-                                Box(Modifier.size(48.dp).background(Color.Red, CircleShape), contentAlignment = Alignment.Center) {
-                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = Color.White, modifier = Modifier.size(26.dp))
-                                }
-                                Text("Retour", color = Color.Red, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            }
+                            BoutonRetour(onClick = onRetour, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
                             if (toutesCompletes) {
                                 Button(
                                     onClick = { verifierEtEnregistrer() },
@@ -1749,17 +2539,18 @@ private fun PhotoSaisieContent(
                 if (BuildConfig.DEBUG) Text("[ Saisie photo en cours de tournoi ]", color = Color(0xFFFFEB3B), fontWeight = FontWeight.Bold, fontSize = 11.sp)
                 // ── Ligne 1 : sélecteur modèle + rotation ────────────────────
                 Row(Modifier.fillMaxWidth().padding(bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Modèle :", color = Color.White, fontSize = 12.sp, modifier = Modifier.padding(end = 6.dp))
                     Box {
                         OutlinedButton(
                             onClick = { modeleMenuExpanded = true },
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
                             border = BorderStroke(1.dp, Color.White),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                        ) { Text(when (modele) { ModelePhoto.YOLO11 -> "YOLOv11s ⚡"; else -> "Roboflow ☁" }, fontSize = 12.sp) }
+                        ) { Text(when (modele) {
+                                ModelePhoto.YOLO11 -> "YOLOv11m v29 🧪⚡"; else -> "YOLOv11m v30 ⚡"
+                            }, fontSize = 12.sp) }
                         DropdownMenu(expanded = modeleMenuExpanded, onDismissRequest = { modeleMenuExpanded = false }) {
-                            DropdownMenuItem(text = { Text("YOLOv11s ⚡ (local)") }, onClick = { modele = ModelePhoto.YOLO11; modeleMenuExpanded = false })
-                            DropdownMenuItem(text = { Text("Roboflow ☁ (web)") }, onClick = { modele = ModelePhoto.ROBOFLOW; modeleMenuExpanded = false })
+                            DropdownMenuItem(text = { Text("YOLOv11m v30 ⚡ (par défaut)") }, onClick = { modele = ModelePhoto.YOLO11_V30; modeleMenuExpanded = false })
+                            DropdownMenuItem(text = { Text("YOLOv11m v29 🧪⚡ (test local)") }, onClick = { modele = ModelePhoto.YOLO11; modeleMenuExpanded = false })
                         }
                     }
                     if (yolo11Erreur) Text("  ⚠ modèle manquant", color = Color(0xFFFF8F00), fontSize = 11.sp)
@@ -1822,17 +2613,36 @@ private fun PhotoSaisieContent(
                     }
                 }
 
+                // 20/11/2026 (demande de Marco) : rangée de boutons "👁" sous NSEO, un par main,
+                // visible uniquement si cette main a déjà une photo+box en mémoire - ne touche pas
+                // aux boutons NSEO existants (qui continuent de relancer la caméra comme avant).
+                // 21/11/2026 (demande de Marco) : en vrai bouton (comme les joueurs), plus un simple
+                // texte - seul bouton "👁" restant depuis la suppression de celui à côté du modèle.
+                Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    joueurs.forEachIndexed { idx, _ ->
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                            if (boxesParMain[idx].isNotEmpty() && bitmapsParMain[idx] != null) {
+                                Button(
+                                    onClick = { joueurApercuBoxes = idx },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0277BD)),
+                                    contentPadding = PaddingValues(horizontal = 2.dp, vertical = 3.dp)
+                                ) {
+                                    Text("👁 Box", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+
 
                 // ── Diagnostic global (suspects uniquement — actions dans bottomBar) ──
                 val toutesPhotographiees = (0..3).all { cartesCodes[it].isNotEmpty() }
                 val diagGlobal      = if (toutesPhotographiees) diagnostiquerDonne(cartesCodes) else null
                 val suspectsParMain = if (diagGlobal != null) calculerSuspectsDonne(diagGlobal, cartesCodes, confidences) else List(4) { emptySet<Int>() }
-                // Doublons intra et inter-mains → orange immédiat sur les 2 occurrences
-                val occDoublonPhoto = mutableMapOf<String, MutableList<Pair<Int,Int>>>()
-                for (jIdx in 0..3) cartesCodes[jIdx].forEachIndexed { i, c ->
-                    if (c != "?" && c.length >= 2) occDoublonPhoto.getOrPut(c) { mutableListOf() }.add(jIdx to i)
-                }
-                val erreursDoublonPhoto = occDoublonPhoto.values.filter { it.size > 1 }.flatten().toSet()
+                // 26/08/2026 : "erreursDoublonPhoto"/"isErreur" supprimé - même bug que côté batch,
+                // marquait les 2 occurrences d'un doublon inter-mains en orange sans tenir compte
+                // de la confiance. "suspectsParMain"/"isSuspect" fait déjà tout correctement.
 
                 // ── Avertissement main auto-calculée ─────────────────────────
                 if (joueurActif in autocalcules) {
@@ -1877,7 +2687,6 @@ private fun PhotoSaisieContent(
                                             code = code,
                                             isSelected = estActif && i == selectedCardIdx,
                                             isSuspect  = suspectsParMain[idx].contains(i),
-                                            isErreur   = (idx to i) in erreursDoublonPhoto,
                                             onClick = {
                                                 if (joueurActif != idx) { joueurActif = idx; selectedCardIdx = -1; kbValue = ""; kbSuit = "" }
                                                 if (selectedCardIdx == i && joueurActif == idx) {
@@ -1901,8 +2710,7 @@ private fun PhotoSaisieContent(
                                                 code = code,
                                                 isSelected = estActif && i == selectedCardIdx,
                                                 isSuspect  = suspectsParMain[idx].contains(i),
-                                                isErreur   = (idx to i) in erreursDoublonPhoto,
-                                                onClick = {
+                                                    onClick = {
                                                     if (joueurActif != idx) { joueurActif = idx; selectedCardIdx = -1; kbValue = ""; kbSuit = "" }
                                                     if (selectedCardIdx == i && joueurActif == idx) {
                                                         selectedCardIdx = -1; kbValue = ""; kbSuit = ""
@@ -1935,7 +2743,20 @@ private fun PhotoSaisieContent(
                     onPhotoPrise = {
                         val file = capturedPhotoFile
                         cameraOuverte = false
-                        if (file != null) traiterPhoto(file)
+                        if (file != null) {
+                            traiterPhoto(file)
+                            // 28/11/2026 (demande de Marco) : rafale démarrable depuis n'importe
+                            // lequel des 4 boutons N/E/S/O - enchaîne cycliquement sur le joueur
+                            // suivant tant qu'il n'a pas déjà de résultat (comme l'écran batch).
+                            // S'arrête tout seul si le suivant a déjà une main (reprise ponctuelle
+                            // d'une seule photo après coup, ou tour complet revenu à son point de
+                            // départ).
+                            val suivant = (joueurActif + 1) % 4
+                            if (cartesCodes[suivant].isEmpty()) {
+                                joueurActif = suivant
+                                triggerAutoCameraPSC++
+                            }
+                        }
                     },
                     onAnnulee = { cameraOuverte = false }
                 )
@@ -2060,13 +2881,7 @@ private fun ManuelSaisieContent(
                     Spacer(Modifier.width(60.dp))
                     Button(onClick = { onEnregistrer(selectedHands.map { it.toList() }) },
                         enabled = toutesCompletes) { Text("Enregistrer") }
-                    Column(horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.clickable { onRetour() }.padding(horizontal = 8.dp, vertical = 4.dp)) {
-                        Box(Modifier.size(52.dp).background(Color.Red, CircleShape), contentAlignment = Alignment.Center) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = Color.White, modifier = Modifier.size(30.dp))
-                        }
-                        Text("Retour", color = Color.Red, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
+                    BoutonRetour(onClick = onRetour, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp), size = 52.dp)
                 }
             }
         ) { innerPadding ->
@@ -2280,17 +3095,11 @@ fun AffichageMainsLectureScreen(numeroDonne: Int, mains: List<List<Carte>>, onRe
             Column(Modifier.padding(padding).fillMaxSize().background(Color(0xFF0B6623)).padding(8.dp)) {
                 if (BuildConfig.DEBUG) Text("[ Visionnage mains enregistrées ]", color = Color(0xFFFFEB3B), fontWeight = FontWeight.Bold, fontSize = 11.sp)
                 Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.clickable { onRetour() }.padding(4.dp)) {
-                        Box(Modifier.size(48.dp).background(Color.Red, CircleShape), contentAlignment = Alignment.Center) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = Color.White, modifier = Modifier.size(26.dp))
-                        }
-                        Text("Retour", color = Color.Red, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    }
+                    BoutonRetour(onClick = onRetour, modifier = Modifier.padding(4.dp))
                     Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                         Text("Donne N° $numeroDonne", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 24.sp)
                     }
-                    Spacer(Modifier.size(48.dp))
+                    Spacer(Modifier.size(56.dp))
                 }
                 val ordreC = mapOf("P" to 0, "C" to 1, "T" to 2, "K" to 3)
                 val ordreV = mapOf("A" to 0,"R" to 1,"D" to 2,"V" to 3,"10" to 4,"9" to 5,"8" to 6,"7" to 7,"6" to 8,"5" to 9,"4" to 10,"3" to 11,"2" to 12)

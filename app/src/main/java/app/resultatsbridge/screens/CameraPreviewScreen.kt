@@ -4,10 +4,14 @@ import android.media.AudioManager
 import android.media.MediaActionSound
 import android.os.Handler
 import android.os.Looper
+import android.util.Size
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
@@ -39,7 +43,21 @@ fun CameraPreviewScreen(
 ) {
     val context        = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val imageCapture   = remember { ImageCapture.Builder().build() }
+    // 20/11/2026 (demande de Marco) : ImageCapture sans réglage demandait par défaut une
+    // résolution bien plus basse (1440x1080 observé) que la résolution native du téléphone
+    // (4080x3060, celle utilisée pour toutes les photos du dataset) - sur certains téléphones
+    // (Samsung/Huawei), demander une résolution basse peut faire basculer sur un objectif/
+    // cadrage différent, ce qui expliquerait le champ de vision plus large que prévu signalé
+    // par Marco (une main voisine visible alors qu'elle n'était pas dans le cadre de l'aperçu).
+    // On demande maintenant explicitement une résolution proche du natif 4:3, sur Preview ET
+    // ImageCapture, pour qu'elles utilisent le même objectif/cadrage.
+    val resolutionSelector = remember {
+        ResolutionSelector.Builder()
+            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+            .setResolutionStrategy(ResolutionStrategy(Size(4000, 3000), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
+            .build()
+    }
+    val imageCapture   = remember { ImageCapture.Builder().setResolutionSelector(resolutionSelector).build() }
     var enCours        by remember { mutableStateOf(false) }
     val shutterSound   = remember { MediaActionSound() }
     DisposableEffect(Unit) { onDispose { shutterSound.release() } }
@@ -50,11 +68,19 @@ fun CameraPreviewScreen(
         AndroidView(
             factory = { ctx ->
                 val previewView = PreviewView(ctx).apply {
-                    scaleType = PreviewView.ScaleType.FILL_CENTER
+                    // 20/11/2026 : confirmé par test comparatif direct (demande de Marco) -
+                    // avec FILL_CENTER remis, le débordement d'une main voisine revient
+                    // immédiatement (reproduit 2 fois de suite) ; avec FIT_CENTER, 2 photos
+                    // propres de suite. FILL_CENTER rognait l'aperçu pour remplir tout l'écran
+                    // (qui n'est pas en 4:3), donc l'aperçu montrait MOINS que ce que la vraie
+                    // photo capturait (cadre complet 4:3, non rogné) - FIT_CENTER montre tout
+                    // le cadre réel, sans rien cacher, même si les éventuelles bandes noires
+                    // sur les côtés sont peu visibles à l'écran.
+                    scaleType = PreviewView.ScaleType.FIT_CENTER
                 }
                 ProcessCameraProvider.getInstance(ctx).addListener({
                     val provider = ProcessCameraProvider.getInstance(ctx).get()
-                    val preview  = Preview.Builder().build().also {
+                    val preview  = Preview.Builder().setResolutionSelector(resolutionSelector).build().also {
                         it.setSurfaceProvider(previewView.surfaceProvider)
                     }
                     try {

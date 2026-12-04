@@ -4,6 +4,11 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+// Numéro de version unique : change seulement ici pour chaque nouvelle release.
+// Il est repris automatiquement dans le nom affiché à l'installation (app_name)
+// et dans le nom du fichier .apk généré.
+val appVersionName = "3.3"
+
 android {
     namespace = "app.resultatsbridge"
     compileSdk = 36
@@ -12,8 +17,10 @@ android {
         applicationId = "app.resultatsbridge.v3"
         minSdk = 23
         targetSdk = 36
-        versionCode = 1
-        versionName = "3.0"
+        versionCode = 4
+        versionName = appVersionName
+
+        resValue("string", "app_name", "Résultats Bridge V$appVersionName")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -60,6 +67,15 @@ android {
 
     androidResources {
         noCompress += listOf("onnx", "tflite")
+    }
+}
+
+// Renomme le fichier .apk généré, par ex. ResultatsBridge-V3.0.apk
+android.applicationVariants.all {
+    outputs.forEach { output ->
+        if (output is com.android.build.gradle.internal.api.BaseVariantOutputImpl) {
+            output.outputFileName = "ResultatsBridge-V$appVersionName.apk"
+        }
     }
 }
 
