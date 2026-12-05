@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,9 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -42,10 +41,17 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -58,6 +64,7 @@ import app.resultatsbridge.common.model.Mouvement
 import app.resultatsbridge.common.model.ResultatInfo
 import app.resultatsbridge.common.model.Tour
 import app.resultatsbridge.common.model.TournoiConfig
+import app.resultatsbridge.common.ui.components.BoutonRetour
 import app.resultatsbridge.common.ui.components.DropdownMenuCouleur
 import app.resultatsbridge.common.ui.components.DropdownMenuDeclarant
 import app.resultatsbridge.common.ui.components.DropdownMenuEntameCarte
@@ -86,14 +93,32 @@ fun MouvementScreen(
     contratFinal: ContratInfo?,
     aCliqueAfficherMains: MutableState<Boolean>,
     visiteMainsEffectuee: MutableState<Boolean>,
-    onEditEncheres: () -> Unit,
+    // Int = version d'écran enchères à ouvrir (1 = ancienne maquette tableau, 2 = nouvelle
+    // maquette cartons, 3 = cartons + rotation auto) - 3 boutons côte à côte pour comparer les
+    // 3 en situation réelle de jeu (demande de Marco du 30/11/2026).
+    onEditEncheres: (Int) -> Unit,
     onDonneSuivante: () -> Unit,
-    onAfficherMains: () -> Unit,
-    onAfficherMainsPhoto: () -> Unit = {},
+    // 01/12/2026 (demande de Marco) : les boutons Manuel/Photo ne sont plus jamais remplacés par
+    // un bouton "Vérification" - ils restent toujours les 2 mêmes boutons (plus simple et plus
+    // fiable que l'ancien "bouton unique selon mainsDejaJoueesAilleurs", qui menait en fait vers
+    // le même écran de saisie vide dès qu'une équipe précédente avait validé le contrat SANS
+    // avoir eu le temps de photographier les cartes). Le paramètre transporte maintenant les
+    // mains déjà connues (si une équipe précédente les a réellement saisies) pour PRÉ-REMPLIR
+    // l'écran de saisie manuel/photo qui s'ouvre - toujours modifiable ensuite, ce n'est qu'un
+    // point de départ.
+    onAfficherMains: (List<List<Carte>>?) -> Unit,
+    onAfficherMainsPhoto: (List<List<Carte>>?) -> Unit = {},
     onMajContrat: (ContratInfo) -> Unit,
     onEnregistrerDonne: (DonneDataAEnregistrer) -> Unit,
     mainsSelectionnees: State<List<List<Carte>>?>,
     onVerifierMains: (Int) -> Unit,
+    // 24/11/2026 (bug signalé par Marco, tournoi par4equ2t21d) : contrairement aux autres types
+    // de tournoi, ici les donnes circulent entre les 2 tables AU SEIN DU MÊME mouvement - donc
+    // `mouvement` (chargé une seule fois en début de mouvement) peut être périmé dès qu'une autre
+    // table enregistre une donne pendant qu'on joue le même mouvement. Vérification fraîche
+    // ciblée, appelée juste avant d'ouvrir la saisie manuelle/photo pour pré-remplir les cartes
+    // déjà connues (remplace l'ancien verifierMainsDejaJouees qui ne renvoyait qu'un booléen).
+    recupererMainsExistantes: suspend (Int) -> List<List<Carte>>? = { null },
     modeJeu: String = "rapide",
     typeTournoi: String = "",
     onQuitter: () -> Unit = {},
@@ -112,6 +137,7 @@ fun MouvementScreen(
     Log.i("MouvementScreen", "indexDonneAJouer : $indexDonneAJouer , donneEnCours?.numero : $numeroDonneEnCours | modeJeu=$modeJeu")
 
     val scrollState = rememberScrollState()
+    val scope       = rememberCoroutineScope()
     val aCliqueSurSigne         = remember { mutableStateOf(false) }
     val aCliqueSurPlis          = remember { mutableStateOf(false) }
     val aCliqueSurEntameCarte   = remember { mutableStateOf(false) }
@@ -173,9 +199,11 @@ fun MouvementScreen(
 
     LaunchedEffect(
         aCliqueSurEntameCarte.value, aCliqueSurEntameCouleur.value,
-        aCliqueAfficherMains.value, visiteMainsEffectuee
+        aCliqueAfficherMains.value, visiteMainsEffectuee, aCliqueAfficherResultats.value
     ) {
-        if (aCliqueSurEntameCarte.value || aCliqueSurEntameCouleur.value || visiteMainsEffectuee.value) {
+        if (aCliqueSurEntameCarte.value || aCliqueSurEntameCouleur.value || visiteMainsEffectuee.value ||
+            aCliqueAfficherResultats.value
+        ) {
             scrollState.animateScrollTo(scrollState.maxValue)
         }
     }
@@ -313,14 +341,13 @@ fun MouvementScreen(
     if (showConfirmDialog) {
         val c = contratState.value
         val r = resultat.value
-        val libelleContrat = if (c.niveau == 0) "Passe Général"
-        else "${c.niveau} ${c.couleur}${if (c.insulte.isNotEmpty()) " ${c.insulte}" else ""} par ${c.declarant}"
-        val libelleResultat = when (r.signe) {
-            "=" -> "Contrat réalisé (=)"
-            "+" -> "+${r.plis} levée(s) de plus"
-            "-" -> "${r.plis} chute(s)"
-            else -> "${r.signe} ${r.plis}"
-        }
+        // 25/10/2026 : Contrat/Résultat/Points raccourcis et agrandis sur les parties
+        // qui comptent (demande Marco) - le reste (labels "Contrat :", "par", etc.)
+        // garde une taille normale pour faire ressortir l'essentiel.
+        val resultatCourt = if (r.signe == "=") "=" else "${r.signe}${r.plis}"
+        val campGagnantDialog = if (c.declarant.isEmpty() || r.points == 9999) ""
+        else if (r.signe == "-") { if (c.declarant == "Nord" || c.declarant == "Sud") "EO" else "NS" }
+        else { if (c.declarant == "Nord" || c.declarant == "Sud") "NS" else "EO" }
         AlertDialog(
             onDismissRequest = { showConfirmDialog = false },
             title = { Text("Vérifier avant de valider", fontWeight = FontWeight.Bold) },
@@ -328,14 +355,33 @@ fun MouvementScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Donne N° ${donneEnCours?.numero ?: "?"}", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     HorizontalDivider()
-                    TextSuites("Contrat : $libelleContrat", fontSize = 14.sp)
-                    Text("Résultat : $libelleResultat")
+                    if (c.niveau == 0) {
+                        Text("Contrat : Passe Général", fontSize = 14.sp)
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Contrat : ", fontSize = 14.sp)
+                            Text("${c.niveau}", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                            TextSuites(
+                                text = "${c.couleur}${if (c.insulte.isNotEmpty()) " ${c.insulte}" else ""}",
+                                fontSize = 22.sp,
+                                symbolFontSize = 22.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(" par ", fontSize = 14.sp)
+                            Text(c.declarant, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Résultat : ", fontSize = 14.sp)
+                        Text(resultatCourt, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    }
                     if (c.entameCarte.isNotEmpty()) TextSuites("Entame : ${c.entameCarte}${c.entameCouleur}", fontSize = 14.sp)
-                    Text(
-                        "Points : ${if (r.points == 9999) "—" else r.points.toString()}",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Points ", fontSize = 14.sp)
+                        Text(campGagnantDialog, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        Text(" : ", fontSize = 14.sp)
+                        Text(if (r.points == 9999) "—" else r.points.toString(), fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             },
             confirmButton = {
@@ -365,33 +411,93 @@ fun MouvementScreen(
                 elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
             ) {
                 Column(modifier = Modifier.padding(8.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-// Saut Mitchell : mvntNumero > nbreTables/2 ET nbreTables pair
-                        val aSaute = TournoiConfig.NBRE_TABLES > 0 &&
-                                TournoiConfig.NBRE_TABLES % 2 == 0 &&
-                                mouvement.mvntNumero > TournoiConfig.NBRE_TABLES / 2
-                        Text(text = "Table ", style = MaterialTheme.typography.bodyLarge)
-                        Text(
-                            text       = "${mouvement.tableNumero}",
-                            style      = MaterialTheme.typography.headlineLarge,
-                            color      = if (aSaute) Color.Red else MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(text = "   Éq. ", style = MaterialTheme.typography.bodyLarge)
-                        Text(text = "${mouvement.equipeNS}", style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                        Text(text = " NS", style = MaterialTheme.typography.bodyLarge)
-                        Text(text = " -  Éq. ", style = MaterialTheme.typography.bodyLarge)
-                        Text(text = "${mouvement.equipeEO}", style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                        Text(text = " EO", style = MaterialTheme.typography.bodyLarge)
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                        Text(text = "Mouvement ${mouvement.mvntNumero}", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                        Text(text = "   Donnes : N° ", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        mouvement.donnes.forEachIndexed { index, donne ->
-                            if (index > 0) Text(text = ", ", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(text = "${donne.numero}", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    // Saut Mitchell : mvntNumero > nbreTables/2 ET nbreTables pair
+                    val aSaute = TournoiConfig.NBRE_TABLES > 0 &&
+                            TournoiConfig.NBRE_TABLES % 2 == 0 &&
+                            mouvement.mvntNumero > TournoiConfig.NBRE_TABLES / 2
+
+                    // 25/10/2026 : même technique de mesure réelle + échelle que la ligne
+                    // "Donne N°/Donneur/Vulnérable" plus bas, pour rester sur une seule ligne
+                    // quel que soit le nombre de chiffres (table, équipes, donnes partagées).
+                    val tailleLabelGros  = 16f
+                    val tailleNumeroGros = 32f
+                    val colorPrimaire  = MaterialTheme.colorScheme.primary
+                    val colorOnSurface = MaterialTheme.colorScheme.onSurface
+                    val colorVariant   = MaterialTheme.colorScheme.onSurfaceVariant
+
+                    fun texteRondeTable(echelle: Float) = buildAnnotatedString {
+                        withStyle(SpanStyle(fontSize = (tailleLabelGros * echelle).sp, fontWeight = FontWeight.Bold, color = colorPrimaire)) {
+                            append("Ronde ${mouvement.mvntNumero}")
+                        }
+                        withStyle(SpanStyle(fontSize = (tailleLabelGros * echelle).sp, color = colorOnSurface)) {
+                            append("   Table ")
+                        }
+                        withStyle(SpanStyle(fontSize = (tailleNumeroGros * echelle).sp, fontWeight = FontWeight.Bold, color = if (aSaute) Color.Red else colorPrimaire)) {
+                            append("${mouvement.tableNumero}")
+                        }
+                        withStyle(SpanStyle(fontSize = (tailleLabelGros * echelle).sp, color = colorOnSurface)) {
+                            append("   Éq. ")
+                        }
+                        withStyle(SpanStyle(fontSize = (tailleNumeroGros * echelle).sp, fontWeight = FontWeight.Bold, color = colorPrimaire)) {
+                            append("${mouvement.equipeNS}")
+                        }
+                        withStyle(SpanStyle(fontSize = (tailleLabelGros * echelle).sp, color = colorOnSurface)) {
+                            append(" NS")
+                        }
+                        withStyle(SpanStyle(fontSize = (tailleLabelGros * echelle).sp, color = colorOnSurface)) {
+                            append(" -  Éq. ")
+                        }
+                        withStyle(SpanStyle(fontSize = (tailleNumeroGros * echelle).sp, fontWeight = FontWeight.Bold, color = colorPrimaire)) {
+                            append("${mouvement.equipeEO}")
+                        }
+                        withStyle(SpanStyle(fontSize = (tailleLabelGros * echelle).sp, color = colorOnSurface)) {
+                            append(" EO")
                         }
                     }
+
+                    val densiteRonde  = LocalDensity.current
+                    val mesureurRonde = rememberTextMeasurer()
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val largeurDispoPx   = with(densiteRonde) { maxWidth.toPx() }
+                        val largeurMesureePx = mesureurRonde.measure(texteRondeTable(1f)).size.width
+                        val echelleRonde     = (largeurDispoPx / largeurMesureePx).coerceAtMost(1f)
+                        Text(
+                            text      = texteRondeTable(echelleRonde),
+                            modifier  = Modifier.fillMaxWidth(),
+                            textAlign = TextAlign.Center,
+                            maxLines  = 1
+                        )
+                    }
+
+                    val tailleNumeroDonnes = 28f
+
+                    // 29/10/2026 (demande de Marco) : avec 7 donnes (dont des
+                    // numéros à 2 chiffres), forcer une seule ligne en réduisant
+                    // l'échelle pouvait rendre le texte illisible, voire tronqué.
+                    // Retour à un texte normal, de taille fixe, qui passe sur une
+                    // 2e ligne tout seul si la place manque (maxLines=2) — on est
+                    // ainsi certain de toujours voir les 7 numéros, lisibles.
+                    val texteDonnesListe = buildAnnotatedString {
+                        withStyle(SpanStyle(fontSize = tailleLabelGros.sp, color = colorVariant)) {
+                            append("Donnes : N° ")
+                        }
+                        mouvement.donnes.forEachIndexed { index, donne ->
+                            if (index > 0) {
+                                withStyle(SpanStyle(fontSize = tailleNumeroDonnes.sp, fontWeight = FontWeight.Bold, color = colorVariant)) {
+                                    append(", ")
+                                }
+                            }
+                            withStyle(SpanStyle(fontSize = tailleNumeroDonnes.sp, fontWeight = FontWeight.Bold, color = colorVariant)) {
+                                append("${donne.numero}")
+                            }
+                        }
+                    }
+                    Text(
+                        text      = texteDonnesListe,
+                        modifier  = Modifier.fillMaxWidth(),
+                        textAlign = TextAlign.Center,
+                        maxLines  = 2
+                    )
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
                     // ── Alerte partage de donnes T1/TN en MitchellGuéridon sans relais ─────
@@ -431,13 +537,53 @@ fun MouvementScreen(
                     }
 
                     if (donneEnCours != null) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                            Text(text = "Donne N° ", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color(0xFFFC0202))
-                            Text(text = "${donneEnCours.numero}", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold, color = Color(0xFFFC0202))
-                            Text(text = "   Donneur : ", style = MaterialTheme.typography.bodyLarge)
-                            Text(text = donneEnCours.donneur, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                            Text(text = "   Vulnérable : ", style = MaterialTheme.typography.bodyLarge)
-                            Text(text = donneEnCours.vulnerable, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        // 25/10/2026 : taille calculée par mesure réelle du texte, pas devinée
+                        // (demande de Marco) - on construit le texte à une taille de référence
+                        // (tailleLabel/tailleNumero/tailleValeur ci-dessous, mêmes proportions
+                        // que les styles Material d'origine), on mesure sa largeur réelle avec
+                        // TextMeasurer, puis on calcule l'échelle exacte qui le fait tenir dans
+                        // la largeur disponible (BoxWithConstraints) - jamais plus, jamais moins
+                        // que nécessaire, quel que soit le nombre de chiffres de la donne (2 vs
+                        // 29) ou la longueur de Donneur/Vulnérable (S vs EO). La différence de
+                        // taille label/numéro/valeur reste toujours dans les mêmes proportions
+                        // puisque les 3 tailles de référence sont multipliées par la même échelle.
+                        val tailleLabelRef  = 14f
+                        val tailleNumeroRef = 30f
+                        val tailleValeurRef = 26f
+
+                        fun texteDonne(echelle: Float) = buildAnnotatedString {
+                            withStyle(SpanStyle(fontSize = (tailleLabelRef * echelle).sp, fontWeight = FontWeight.Bold, color = Color(0xFFFC0202))) {
+                                append("Donne N°")
+                            }
+                            withStyle(SpanStyle(fontSize = (tailleNumeroRef * echelle).sp, fontWeight = FontWeight.Bold, color = Color(0xFFFC0202))) {
+                                append("${donneEnCours.numero} ")
+                            }
+                            withStyle(SpanStyle(fontSize = (tailleLabelRef * echelle).sp)) {
+                                append("Donneur:")
+                            }
+                            withStyle(SpanStyle(fontSize = (tailleValeurRef * echelle).sp, fontWeight = FontWeight.Bold)) {
+                                append(" ${donneEnCours.donneur} ")
+                            }
+                            withStyle(SpanStyle(fontSize = (tailleLabelRef * echelle).sp)) {
+                                append("Vulnérable:")
+                            }
+                            withStyle(SpanStyle(fontSize = (tailleValeurRef * echelle).sp, fontWeight = FontWeight.Bold)) {
+                                append(" ${donneEnCours.vulnerable}")
+                            }
+                        }
+
+                        val density      = LocalDensity.current
+                        val textMeasurer = rememberTextMeasurer()
+                        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                            val largeurDispoPx    = with(density) { maxWidth.toPx() }
+                            val largeurMesureePx  = textMeasurer.measure(texteDonne(1f)).size.width
+                            val echelle           = (largeurDispoPx / largeurMesureePx).coerceAtMost(1f)
+                            Text(
+                                text      = texteDonne(echelle),
+                                modifier  = Modifier.fillMaxWidth(),
+                                textAlign = TextAlign.Center,
+                                maxLines  = 1
+                            )
                         }
                     } else {
                         Text(text = "⚠️ Donne introuvable (index=${mouvement.indexDonneAJouer}/${mouvement.donnes.size})", style = MaterialTheme.typography.bodySmall, color = Color.Red, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
@@ -450,8 +596,16 @@ fun MouvementScreen(
                 val contratEstSaisi = (contrat.niveau != 0) || !(contrat.historique.isNullOrEmpty())
 
                 if (afficherEncheres) {
-                    Button(onClick = onEditEncheres, modifier = Modifier.fillMaxWidth()) {
-                        Text("Éditer les enchères")
+                    // 04/12/2026 (demande de Marco) : les 3 maquettes comparées en situation
+                    // réelle - v2 (cartons) et v3 (cartons + rotation auto) désactivées : v3
+                    // s'est révélée impraticable à remplir pendant le jeu, v2 perturbe quand
+                    // l'orientation de l'écran est opposée à la position réelle du marqueur à
+                    // table. Code de EncheresCartonScreen.kt/EncheresCartonAutoScreen.kt
+                    // volontairement conservé (pas supprimé) si le sujet revient un jour -
+                    // simplement plus accessible depuis cet écran. Seule v1 (ancien tableau,
+                    // EncheresParJoueurScreen.kt) reste utilisée.
+                    Button(onClick = { onEditEncheres(1) }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Enchères")
                     }
                 }
                 if (!contratEstSaisi && !afficherEncheres) {
@@ -589,7 +743,7 @@ fun MouvementScreen(
 
                             Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    Box(modifier = Modifier.width(84.dp).height(44.dp)) {
+                                    Box(modifier = Modifier.width(60.dp).height(44.dp)) {
                                         DropdownMenuSigne(
                                             selected = resultat.value.signe,
                                             plis = resultat.value.plis,
@@ -601,7 +755,7 @@ fun MouvementScreen(
                                             backgroundColor = fondActif
                                         )
                                     }
-                                    Box(modifier = Modifier.width(84.dp).height(44.dp)) {
+                                    Box(modifier = Modifier.width(60.dp).height(44.dp)) {
                                         DropdownMenuPlis(
                                             selected = resultat.value.plis,
                                             niveauContrat = contratState.value.niveau,
@@ -624,7 +778,7 @@ fun MouvementScreen(
                                         Text(campGagnant, style = MaterialTheme.typography.titleMedium, color = Color.Black)
                                     }
                                     Box(modifier = Modifier.width(140.dp).height(44.dp).background(color = fondInactif, shape = RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) {
-                                        Text("Points : $pointsText", style = MaterialTheme.typography.titleMedium, color = pointsColor)
+                                        Text(pointsText, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = pointsColor)
                                     }
                                 }
                             }
@@ -679,42 +833,57 @@ fun MouvementScreen(
                                     onMajContrat(contratActuel)
                                     aCliqueAfficherMains.value = true
                                 }
-                                val mainsDejaExistantes = donneEnCours?.mains
-                                    ?.let { it.size == 4 && it.all { m -> m.size == 13 } } == true
-                                if (mainsDejaExistantes) {
-                                    Button(modifier = Modifier.fillMaxWidth(), onClick = {
-                                        saveContrat(); onAfficherMains()
+                                // 01/12/2026 (demande de Marco) : toujours les 2 mêmes boutons, jamais
+                                // remplacés par un bouton "Vérification" - au clic, on récupère les
+                                // mains déjà connues (si une équipe précédente a vraiment réussi à les
+                                // saisir) pour pré-remplir l'écran qui s'ouvre, qui reste de toute façon
+                                // toujours modifiable.
+                                val mainsConnuesLocal = donneEnCours?.mains
+                                    ?.takeIf { it.size == 4 && it.all { m -> m.size == 13 } }
+                                    ?.map { codes -> codes.map { Carte.fromCode(it) } }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(modifier = Modifier.weight(1f), onClick = {
+                                        saveContrat()
+                                        scope.launch {
+                                            val mains = mainsConnuesLocal
+                                                ?: numeroDonneEnCours?.let { recupererMainsExistantes(it) }
+                                            onAfficherMains(mains)
+                                        }
                                     }) {
-                                        Text("🔍 Vérification des mains", textAlign = TextAlign.Center, fontSize = 13.sp)
+                                        Text("✏️ Mains manuel", textAlign = TextAlign.Center, fontSize = 13.sp, maxLines = 1)
                                     }
-                                } else {
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Button(modifier = Modifier.weight(1f), onClick = {
-                                            saveContrat(); onAfficherMains()
-                                        }) {
-                                            Text("✏️ Mains\nmanuel", textAlign = TextAlign.Center, fontSize = 13.sp)
+                                    Button(modifier = Modifier.weight(1f), onClick = {
+                                        saveContrat()
+                                        scope.launch {
+                                            val mains = mainsConnuesLocal
+                                                ?: numeroDonneEnCours?.let { recupererMainsExistantes(it) }
+                                            onAfficherMainsPhoto(mains)
                                         }
-                                        Button(modifier = Modifier.weight(1f), onClick = {
-                                            saveContrat(); onAfficherMainsPhoto()
-                                        }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B5E20))) {
-                                            Text("📷 Mains\nphoto", textAlign = TextAlign.Center, fontSize = 13.sp)
-                                        }
+                                    }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B5E20))) {
+                                        Text("📷 Mains photo", textAlign = TextAlign.Center, fontSize = 13.sp, maxLines = 1)
                                     }
                                 }
                             }
                         }
                         Spacer(modifier = Modifier.height(16.dp))
                         if (donneButtonVisible) {
-                            Button(modifier = Modifier.fillMaxWidth(), onClick = {
-                                showConfirmDialog = true
-                            }) { Text("Valider") }
+                            Button(
+                                modifier = Modifier.fillMaxWidth(),
+                                // 24/11/2026 (bug signalé par Marco) : un résultat incohérent (ex. "+0")
+                                // tombe sur le sentinel points=9999 et s'affichait déjà en rouge, mais
+                                // rien n'empêchait de Valider quand même - désormais bloqué ici.
+                                enabled = resultat.value.points != 9999,
+                                onClick = {
+                                    showConfirmDialog = true
+                                }
+                            ) { Text("Valider") }
                         }
                     }
                 }
             }
         }
 
-        Column(modifier = Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -729,12 +898,18 @@ fun MouvementScreen(
                             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF6B6B))
                         ) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                Icon(imageVector = Icons.Default.Warning, contentDescription = "Attention", tint = Color.Yellow, modifier = Modifier.size(16.dp))
-                                Text(text = "Vérifier les mains \n (seulement si erreur)", fontSize = 11.sp, textAlign = TextAlign.Center, maxLines = 2)
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(imageVector = Icons.Default.Warning, contentDescription = "Attention", tint = Color.Yellow, modifier = Modifier.size(16.dp))
+                                    Text(text = "Vérifier les mains", fontSize = 11.sp, maxLines = 1)
+                                }
+                                Text(text = "(seulement si erreur)", fontSize = 11.sp, textAlign = TextAlign.Center, maxLines = 1)
                             }
                         }
                     }
@@ -756,20 +931,11 @@ fun MouvementScreen(
                 } else {
                     Spacer(modifier = Modifier.weight(1f))
                 }
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .clickable { showDialogQuitter = true }
-                        .padding(horizontal = 12.dp, vertical = 4.dp)
-                ) {
-                    Box(
-                        modifier = Modifier.size(40.dp).background(Color.Red, CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(imageVector = Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Retour", tint = Color.White, modifier = Modifier.size(30.dp))
-                    }
-                    Text("Retour", color = Color.Red, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
+                BoutonRetour(
+                    onClick = { showDialogQuitter = true },
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    size = 40.dp
+                )
             }
         }
     }

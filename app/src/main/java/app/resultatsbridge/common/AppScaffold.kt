@@ -58,8 +58,11 @@ fun AppScaffold(
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            // 29/10/2026 (demande de Marco) : même automatisation que V2 - le
+            // numéro de version vient de BuildConfig.VERSION_NAME (généré
+            // depuis appVersionName dans build.gradle.kts), jamais écrit en dur.
             Text(
-                text      = "Amicale de Bridge de l'Embrunais",
+                text      = "Amicale de Bridge de l'Embrunais  V${BuildConfig.VERSION_NAME}",
                 color     = Color.White,
                 maxLines  = 1,
                 style     = MaterialTheme.typography.headlineSmall.copy(fontSize = 18.sp),

@@ -1089,6 +1089,58 @@ object ClientNetworkUtils {
         }
     }
 
+    // 29/10/2026 (demande de Marco) : classement intermédiaire après un ou
+    // plusieurs mouvements déjà joués, pour le tournoi par4equ2t21d (3 paquets
+    // de 7 donnes). Appel en lecture seule, ne touche pas au classement final.
+    suspend fun recupererClassementProvisoire(
+        idTournoi: Int,
+        mvntNumero: Int,
+        equipes: List<Equipe>
+    ): List<ClassementItem>? {
+        Log.i("ClientNetworkUtils", "🚦 Début recupererClassementProvisoire (id=$idTournoi, mvnt=$mvntNumero)")
+        return try {
+            val urlStr = urlAvecPort("getClassementProvisoire?idTournoi=$idTournoi&mvntNumero=$mvntNumero")
+            Log.i("ClientNetworkUtils", "🌍 getClassementProvisoire : $urlStr")
+            val reponse = withContext(Dispatchers.IO) { readUrl(urlStr) }
+            Log.i("ClientNetworkUtils", "📩 Réponse getClassementProvisoire : $reponse")
+
+            val json = JSONObject(reponse)
+            when (json.optString("etat")) {
+                "RESULTATS" -> {
+                    val arr = json.getJSONArray("classement")
+                    val mapEquipes = equipes.associateBy { it.equipeNumero }
+                    val list = mutableListOf<ClassementItem>()
+                    for (i in 0 until arr.length()) {
+                        val o            = arr.getJSONObject(i)
+                        val rang         = o.getInt("rang")
+                        val numeroEquipe = o.getInt("numeroEquipe")
+                        val pts          = o.optDouble("totalPts", 0.0)
+                        val eq           = mapEquipes[numeroEquipe]
+                        list.add(
+                            ClassementItem(
+                                rang = rang,
+                                numeroEquipe = numeroEquipe,
+                                pts = pts,
+                                joueur1Nom = eq?.joueur1?.nom ?: "?",
+                                joueur1Prenom = eq?.joueur1?.prenom ?: "?",
+                                joueur2Nom = eq?.joueur2?.nom ?: "?",
+                                joueur2Prenom = eq?.joueur2?.prenom ?: "?"
+                            )
+                        )
+                    }
+                    list
+                }
+                else -> {
+                    Log.e("ClientNetworkUtils", "⚠️ Réponse inattendue getClassementProvisoire : $reponse")
+                    null
+                }
+            }
+        } catch (e: Exception) {
+            Log.e("ClientNetworkUtils", "⚠️ Erreur recupererClassementProvisoire", e)
+            null
+        }
+    }
+
     suspend fun recupererDetailsDonnes(idTournoi: Int): List<DonneResultatDetail>? {
         return try {
             val urlStr = urlAvecPort("getDetailsDonnes?idTournoi=$idTournoi")

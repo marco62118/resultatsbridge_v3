@@ -4,6 +4,12 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- 01/12/2026 : nécessaire uniquement sur Android <10 (ex. Huawei legacy) pour écrire
+         dans MediaStore via RELATIVE_PATH (le bouton debug "Enregistrer" de PhotoBoxesViewer /
+         sauvegarderPhotoEnGalerie) - sur Android 10+ (stockage à portée), RELATIVE_PATH
+         suffit déjà sans cette permission, maxSdkVersion l'exclut donc des Android récents. -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
 <!--    "@xml/backup_rules"-->
     <application
         android:name=".BridgeApplication"
@@ -23,6 +29,7 @@
             android:name=".main.MainActivity"
             android:exported="true"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+            android:screenOrientation="portrait"
             android:theme="@style/Theme.TournoiBridgeOnline">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -30,30 +37,40 @@
             </intent-filter>
         </activity>
 
-        <activity android:name=".organisateur.CreationTournoiActivity" />
-        <activity android:name=".organisateur.SaisieDonnesAvantTournoiActivity" />
-        <activity android:name=".organisateur.SaisieDonneCibleActivity" />
-        <activity android:name=".organisateur.SaisieManuelleDonneeActivity" />
-        <activity android:name=".organisateur.TriDuplicationActivity" />
-        <activity android:name=".organisateur.PreparationTournoiPreetabliActivity" />
-        <activity android:name=".organisateur.ParticipationOrganisateurActivity" />
+        <activity android:name=".organisateur.CreationTournoiActivity" android:screenOrientation="portrait" />
+        <activity android:name=".organisateur.SaisieDonnesAvantTournoiActivity" android:screenOrientation="portrait" />
+        <activity android:name=".organisateur.SaisieDonneCibleActivity" android:screenOrientation="portrait" />
+        <activity android:name=".organisateur.SaisieManuelleDonneeActivity" android:screenOrientation="portrait" />
+        <activity android:name=".organisateur.TriDuplicationActivity" android:screenOrientation="portrait" />
+        <activity android:name=".organisateur.PreparationTournoiPreetabliActivity" android:screenOrientation="portrait" />
+        <activity android:name=".organisateur.ParticipationOrganisateurActivity" android:screenOrientation="portrait" />
 
         <activity
             android:name=".organisateur.ListeEquipesActivity"
             android:exported="false"
+            android:screenOrientation="portrait"
             android:label="Liste des équipes" />
 
-        <activity android:name=".organisateur.OrganisateurActivity" />
+        <activity android:name=".organisateur.OrganisateurActivity" android:screenOrientation="portrait" />
 
+        <!-- Portrait par défaut : ResultatsDetailsScreen et ResultatsDetails4Equ2T21DScreen
+             (écrans "détails du tournoi") basculent eux-mêmes en paysage au runtime et
+             restaurent l'orientation précédente en quittant (voir leur DisposableEffect) ;
+             configChanges reste nécessaire pour que ce changement dynamique ne recrée pas
+             l'Activity (demande de Marco du 26/10/2026 : verrouiller toute l'appli en
+             portrait sauf cet écran). -->
         <activity
             android:name=".client.ClientActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize" />
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+            android:screenOrientation="portrait" />
 
         <activity android:name=".organisateur.ConstitutionEquipesActivity"
-            android:exported="false" />
+            android:exported="false"
+            android:screenOrientation="portrait" />
 
         <activity android:name=".client.CameraDetectionActivity"
-            android:exported="false" />
+            android:exported="false"
+            android:screenOrientation="portrait" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

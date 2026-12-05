@@ -53,7 +53,7 @@ class SaisieDonnesAvantTournoiActivity : BaseActivity() {
                 var numeroDonneSaisie by remember { mutableStateOf("") }
                 var message by remember { mutableStateOf("") }
                 var derniereDonneEnregistree by remember { mutableStateOf<Int?>(null) }
-                var modeleNom by remember { mutableStateOf("YOLO11") }
+                var modeleNom by remember { mutableStateOf("YOLO11_NANO_V30") }
                 var modeleExpanded by remember { mutableStateOf(false) }
                 val rotation90 = true
                 var donneInitialeCartes by remember { mutableStateOf<List<List<String>>?>(null) }
@@ -159,10 +159,13 @@ class SaisieDonnesAvantTournoiActivity : BaseActivity() {
                                     onClick = { modeleExpanded = true },
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                     border = BorderStroke(1.dp, Color.White),
-                                ) { Text(when (modeleNom) { "YOLO11" -> "YOLOv11s ⚡"; else -> "Roboflow ☁" }, fontSize = 12.sp, color = Color.Black) }
+                                ) { Text(when (modeleNom) {
+                                    "YOLO11_SMALL_V30" -> "YOLOv11s v30 🧪⚡"
+                                    else -> "YOLOv11n v30 ⚡"
+                                }, fontSize = 12.sp, color = Color.Black) }
                                 DropdownMenu(expanded = modeleExpanded, onDismissRequest = { modeleExpanded = false }) {
-                                    DropdownMenuItem(text = { Text("YOLOv11s ⚡ (local)") }, onClick = { modeleNom = "YOLO11"; modeleExpanded = false })
-                                    DropdownMenuItem(text = { Text("Roboflow ☁ (web)") }, onClick = { modeleNom = "ROBOFLOW"; modeleExpanded = false })
+                                    DropdownMenuItem(text = { Text("YOLOv11n v30 ⚡ (par défaut)") }, onClick = { modeleNom = "YOLO11_NANO_V30"; modeleExpanded = false })
+                                    DropdownMenuItem(text = { Text("YOLOv11s v30 🧪⚡ (test vitesse)") }, onClick = { modeleNom = "YOLO11_SMALL_V30"; modeleExpanded = false })
                                 }
                             }
                         }
@@ -183,36 +186,11 @@ class SaisieDonnesAvantTournoiActivity : BaseActivity() {
                                         )
                                         Spacer(modifier = Modifier.height(6.dp))
                                         LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            items(donnes) { donne ->
-                                                Card(
-                                                    onClick = {
-                                                        derniereDonneEnregistree = null
-                                                        demarrerBatchDirectement = false
-                                                        donneInitialeCartes = donne.mains
-                                                        donneEnCours = donne.numeroDonne
-                                                    },
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    colors = CardDefaults.cardColors(containerColor = Color(0xFFE3F2FD))
-                                                ) {
-                                                    Row(
-                                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                                                        verticalAlignment = Alignment.CenterVertically
-                                                    ) {
-                                                        Text(
-                                                            "Donne ${donne.numeroDonne}",
-                                                            fontWeight = FontWeight.Bold,
-                                                            modifier = Modifier.weight(1f)
-                                                        )
-                                                        Text(
-                                                            "Donneur: ${donne.donneur}  Vulnérable: ${donne.vulnerable}",
-                                                            fontSize = 12.sp,
-                                                            color = Color.Black
-                                                        )
-                                                        Spacer(modifier = Modifier.width(8.dp))
-                                                        Text("✅", fontSize = 18.sp)
-                                                    }
-                                                }
-                                            }
+                                            // 26/11/2026 (demande de Marco) : la carte "📷 OK" (prochaine donne à
+                                            // photographier) remontée EN PREMIER - avant, elle était ajoutée après
+                                            // la boucle donc toujours en bas de liste, obligeant à faire défiler
+                                            // toutes les donnes déjà saisies pour l'atteindre une fois qu'il y en a
+                                            // beaucoup (plus de 35 lors d'un test réel).
                                             if (derniereDonneEnregistree != null) {
                                                 item {
                                                     val existants = donnes.map { it.numeroDonne }.toSet()
@@ -248,6 +226,39 @@ class SaisieDonnesAvantTournoiActivity : BaseActivity() {
                                                                 Text("📷 OK", fontWeight = FontWeight.Bold)
                                                             }
                                                         }
+                                                    }
+                                                }
+                                            }
+                                            // 26/11/2026 (demande de Marco) : donnes déjà préparées affichées à
+                                            // l'envers (la plus récente/haut numéro en premier) - même raison que
+                                            // ci-dessus, éviter de faire défiler pour retrouver les dernières.
+                                            items(donnes.sortedByDescending { it.numeroDonne }) { donne ->
+                                                Card(
+                                                    onClick = {
+                                                        derniereDonneEnregistree = null
+                                                        demarrerBatchDirectement = false
+                                                        donneInitialeCartes = donne.mains
+                                                        donneEnCours = donne.numeroDonne
+                                                    },
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    colors = CardDefaults.cardColors(containerColor = Color(0xFFE3F2FD))
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text(
+                                                            "Donne ${donne.numeroDonne}",
+                                                            fontWeight = FontWeight.Bold,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                        Text(
+                                                            "Donneur: ${donne.donneur}  Vulnérable: ${donne.vulnerable}",
+                                                            fontSize = 12.sp,
+                                                            color = Color.Black
+                                                        )
+                                                        Spacer(modifier = Modifier.width(8.dp))
+                                                        Text("✅", fontSize = 18.sp)
                                                     }
                                                 }
                                             }

@@ -149,11 +149,16 @@ fun EcranChangementMouvement(
                     fontWeight = FontWeight.Bold
                 )
             } else {
+                // 29/10/2026 (demande de Marco) : cet écran est affiché sur le
+                // fond vert de AppScaffold (Color(0xFF2E7D32)) — la couleur
+                // par défaut onBackground (pensée pour un fond clair) n'y est
+                // pas visible. Blanc, comme le reste des textes sur ce fond.
                 Text(
-                    text      = "Attendez le feu vert de l'Organisateur avant de changer de table",
-                    style     = MaterialTheme.typography.bodyMedium,
-                    textAlign = TextAlign.Center,
-                    color     = MaterialTheme.colorScheme.onBackground
+                    text       = "Attendez le feu vert de l'Organisateur avant de changer de table",
+                    style      = MaterialTheme.typography.bodyMedium,
+                    textAlign  = TextAlign.Center,
+                    color      = Color.White,
+                    fontWeight = FontWeight.Bold
                 )
             }
             Spacer(modifier = Modifier.height(16.dp))
@@ -352,11 +357,14 @@ fun EcranChangementMouvement(
 
             // ── Bouton classement provisoire (uniquement par4equ2t21d) ─────────
             if (estPar4Equ2T21D && mvntTermineNumero != null) {
+                // 29/10/2026 (demande de Marco) : contentColor=secondary (gris-
+                // violet pâle) n'était pas visible sur le fond vert de
+                // AppScaffold. Blanc, comme le reste des textes sur ce fond.
                 OutlinedButton(
                     onClick  = { onClassementProvisoire() },
                     modifier = Modifier.fillMaxWidth(),
                     colors   = ButtonDefaults.outlinedButtonColors(
-                        contentColor = MaterialTheme.colorScheme.secondary
+                        contentColor = Color.White
                     )
                 ) {
                     Text("📊 Classement provisoire — après mouvement $mvntTermineNumero")

@@ -13,6 +13,7 @@ import app.resultatsbridge.screens.VerificationMainsScreen
 import app.resultatsbridge.common.AppScaffold
 import app.resultatsbridge.common.theme.BridgeServeurTheme
 import app.resultatsbridge.organisateur.data.DatabaseManager
+import app.resultatsbridge.organisateur.server.NetworkUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -66,6 +67,8 @@ import app.resultatsbridge.screens.ConnexionScreen
 import app.resultatsbridge.screens.EcranChangementMouvement
 import app.resultatsbridge.screens.EcranErreurJoueur
 import app.resultatsbridge.screens.EcranMessage
+import app.resultatsbridge.screens.EncheresCartonAutoScreen
+import app.resultatsbridge.screens.EncheresCartonScreen
 import app.resultatsbridge.screens.EncheresParJoueurScreen
 import app.resultatsbridge.screens.MouvementScreen
 import app.resultatsbridge.screens.ResultatsDetails4Equ2T21DScreen
@@ -111,6 +114,10 @@ class ClientActivity : BaseActivity() {
                 val contratFinal = remember { mutableStateOf<ContratInfo?>(null) }
                 val donneAEnregistrer = remember { mutableStateOf<DonneDataAEnregistrer?>(null) }
                 val mainsSelectionnees = remember { mutableStateOf<List<List<Carte>>?>(null) }
+                // 01/12/2026 (demande de Marco) : mains déjà saisies par une équipe précédente pour
+                // la donne en cours (si on en a trouvé via recupererMainsExistantes), à transmettre
+                // comme pré-remplissage à AffichageMainsScreen - toujours modifiable ensuite.
+                val mainsPreexistantes = remember { mutableStateOf<List<List<Carte>>?>(null) }
                 val visiteMainsEffectuee = remember { mutableStateOf(false) }
                 val aCliqueAfficherMains = remember { mutableStateOf(false) }
 
@@ -145,6 +152,10 @@ class ClientActivity : BaseActivity() {
                 var encheresAAfficher by remember { mutableStateOf<List<AnnonceJoueur>>(emptyList()) }
                 var vulnerable by remember { mutableStateOf("P") }
                 var donneur by remember { mutableStateOf("N") }
+                // 30/11/2026 : quel écran enchères ouvrir (1=ancien tableau, 2=cartons,
+                // 3=cartons+rotation auto) - choisi par un des 3 boutons de MouvementScreen
+                // pour comparer les 3 maquettes en situation réelle de jeu (demande de Marco).
+                var versionEncheres by remember { mutableStateOf(2) }
                 var contrat by remember { mutableStateOf("") }
                 var declarant by remember { mutableStateOf("") }
                 var eqNSSelect by remember { mutableStateOf(0) }
@@ -154,6 +165,48 @@ class ClientActivity : BaseActivity() {
                         emptyList()
                     )
                 }
+                // 29/10/2026 (demande de Marco) : classement intermédiaire après
+                // un mouvement terminé (tournoi par4equ2t21d)
+                var classementProvisoireAffiche by remember {
+                    mutableStateOf<List<ClassementItem>>(emptyList())
+                }
+                // Numéro du mouvement actuellement affiché sur l'écran de
+                // classement provisoire — indépendant de mvntTermineNumero
+                // (qui ne concerne que le flux "changement de mouvement") pour
+                // pouvoir aussi être déclenché depuis l'écran de classement
+                // final (consulter le mouvement 3 isolément, par exemple).
+                var mvntClassementProvisoireAffiche by remember { mutableStateOf<Int?>(null) }
+                // D'où on vient pour le bouton Retour du classement provisoire
+                var etapeRetourClassementProvisoire by remember {
+                    mutableStateOf<EtapeClient>(EtapeClient.CHANGEMENT_DE_MOUVEMENT)
+                }
+                // Calcule le classement EBL du mouvement mvnt PRIS ISOLÉMENT
+                // (pas cumulé) — factorisé car utilisé à la fois depuis
+                // CHANGEMENT_DE_MOUVEMENT et depuis TOURNOI_TERMINE (pour
+                // pouvoir aussi consulter le mouvement 3, qui ne passe jamais
+                // par l'écran de changement de mouvement puisqu'il n'y a pas
+                // de mouvement suivant après le dernier).
+                suspend fun chargerClassementProvisoireMouvement(mvnt: Int): List<ClassementItem>? =
+                    withContext(Dispatchers.IO) {
+                        if (useLocal) {
+                            val lignes = DatabaseManager.calculerClassementProvisoirePar4Equ2T21D(
+                                context, idTournoi, mvnt
+                            )
+                            val mapEq = equipes.associateBy { it.equipeNumero }
+                            lignes.map { c ->
+                                val eq = mapEq[c.numeroEquipe]
+                                ClassementItem(
+                                    rang = c.rang,
+                                    numeroEquipe = c.numeroEquipe,
+                                    pts = c.totalPtsEbl.toDouble(),
+                                    joueur1Nom = eq?.joueur1?.nom ?: "?",
+                                    joueur1Prenom = eq?.joueur1?.prenom ?: "?",
+                                    joueur2Nom = eq?.joueur2?.nom ?: "?",
+                                    joueur2Prenom = eq?.joueur2?.prenom ?: "?"
+                                )
+                            }
+                        } else ClientNetworkUtils.recupererClassementProvisoire(idTournoi, mvnt, equipes)
+                    }
 
                 // ── État pour savoir d'où on vient quand on consulte les détails ──
                 // Permet au bouton Retour de AFFICHAGE_DETAILS_RESULTATS de revenir
@@ -176,7 +229,19 @@ class ClientActivity : BaseActivity() {
                 LaunchedEffect(useLocal) {
                     if (useLocal) {
                         while (true) {
-                            wifiServeurCoupe = ClientNetworkUtils.reseauWifiActif() == null
+                            // 20/10/2026 : reseauWifiActif() (ConnectivityManager.allNetworks,
+                            // TRANSPORT_WIFI) ne voit QUE les reseaux auxquels le telephone se
+                            // connecte en tant que client - pas le point d'acces mobile qu'il
+                            // herberge lui-meme (le telephone n'est alors pas "connecte a du
+                            // Wi-Fi", il EST le point d'acces). Resultat : bandeau "WI-FI COUPE"
+                            // affiche a tort en permanence sur le serveur quand le tournoi tourne
+                            // sur un point d'acces mobile cree par ce meme telephone. On rajoute
+                            // donc le meme controle d'interface reseau que getLocalIpAddress()
+                            // (qui, lui, detecte deja correctement l'IP du point d'acces) : si une
+                            // interface locale valide existe encore, le reseau local est considere
+                            // actif meme si reseauWifiActif() ne voit rien.
+                            wifiServeurCoupe = ClientNetworkUtils.reseauWifiActif() == null &&
+                                !NetworkUtils.interfaceWifiOuPointDaccesActive()
                             delay(3000)
                         }
                     }
@@ -281,6 +346,12 @@ class ClientActivity : BaseActivity() {
                 }
 
                 // Bloquer le retour système pendant les étapes de saisie active
+                // 26/10/2026 : pas de vrai back-stack ici (juste un état etape.value dans
+                // ClientActivity) : sans BackHandler, le retour système ne ramène PAS à la
+                // bonne page, quel que soit l'écran. AFFICHAGE_DETAILS_RESULTATS/AFFICHAGE_DONNE
+                // ajoutés — même bug constaté par Marco sur VERIFICATION_MAINS, ont déjà un
+                // onBack qui fait exactement ce qu'il faut (etapeRetourDetails /
+                // AFFICHAGE_DETAILS_RESULTATS), il manquait juste le blocage + le bouton.
                 BackHandler(
                     enabled = etape.value in setOf(
                         EtapeClient.MOUVEMENT_EN_COURS,
@@ -288,7 +359,12 @@ class ClientActivity : BaseActivity() {
                         EtapeClient.AFFICHAGE_MAINS,
                         EtapeClient.AFFICHAGE_MAINS_PHOTO,
                         EtapeClient.SAISIE_MAINS_RELAIS,
-                        EtapeClient.ENREGISTRE_DONNE
+                        EtapeClient.ENREGISTRE_DONNE,
+                        EtapeClient.VERIFICATION_MAINS,
+                        EtapeClient.VERIFICATION_MAINS_AFFICHAGE,
+                        EtapeClient.AFFICHAGE_DETAILS_RESULTATS,
+                        EtapeClient.AFFICHAGE_CLASSEMENT_PROVISOIRE,
+                        EtapeClient.AFFICHAGE_DONNE
                     )
                 ) { }
 
@@ -316,13 +392,16 @@ class ClientActivity : BaseActivity() {
                             numeroDonne = numDonne,
                             onRetour = {
                                 aCliqueAfficherMains.value = false
+                                mainsPreexistantes.value = null
                                 etape.value = EtapeClient.MOUVEMENT_EN_COURS
                             },
                             onEnregistrer = {
                                 mainsSelectionnees.value = it
+                                mainsPreexistantes.value = null
                                 etape.value = EtapeClient.MOUVEMENT_EN_COURS
                             },
-                            demarrerPhoto = photoMode
+                            demarrerPhoto = photoMode,
+                            initialCartes = mainsPreexistantes.value
                         )
                     }
                     return@BridgeServeurTheme
@@ -469,6 +548,42 @@ class ClientActivity : BaseActivity() {
                             }
                         )
                     }
+                    return@BridgeServeurTheme
+
+                } else if (etape.value == EtapeClient.AFFICHAGE_CLASSEMENT_PROVISOIRE) {
+                    // 29/10/2026 (demande de Marco) : classement d'un mouvement
+                    // pris isolément (par4equ2t21d, 3 paquets de 7 donnes) — même
+                    // écran visuel que le classement final. mvntClassementProvisoireAffiche
+                    // et etapeRetourClassementProvisoire permettent d'arriver ici
+                    // aussi bien depuis CHANGEMENT_DE_MOUVEMENT que depuis
+                    // TOURNOI_TERMINE (mouvement 3, qui ne passe jamais par
+                    // CHANGEMENT_DE_MOUVEMENT puisqu'il n'y a pas de mouvement suivant).
+                    val mvntAffiche = mvntClassementProvisoireAffiche
+                    SafeClassementScreen(
+                        classement = classementProvisoireAffiche,
+                        // 29/10/2026 (demande de Marco) : "du mouvement X" et non
+                        // "après mouvement X" — ce classement ne tient compte QUE
+                        // des donnes de ce mouvement, pas d'un cumul.
+                        titre = "📊 Classement du mouvement ${mvntAffiche ?: "?"}",
+                        onConsulterDetails = {
+                            coroutineScope.launch {
+                                try {
+                                    val details = withContext(Dispatchers.IO) {
+                                        if (useLocal) DatabaseManager.getDonneResultatDetails(context, idTournoi)
+                                        else ClientNetworkUtils.recupererDetailsDonnes(idTournoi)
+                                    }
+                                    if (details != null) {
+                                        listeDetailsDonnes = details
+                                        etapeRetourDetails = EtapeClient.AFFICHAGE_CLASSEMENT_PROVISOIRE
+                                        etape.value = EtapeClient.AFFICHAGE_DETAILS_RESULTATS
+                                    }
+                                } catch (e: Exception) {
+                                    Log.e("ClientActivity", "Erreur détails depuis classement provisoire", e)
+                                }
+                            }
+                        },
+                        onRetour = { etape.value = etapeRetourClassementProvisoire }
+                    )
                     return@BridgeServeurTheme
 
                 } else if (etape.value == EtapeClient.AFFICHAGE_DONNE) {
@@ -704,6 +819,7 @@ class ClientActivity : BaseActivity() {
                         EtapeClient.TOURNOI_TERMINE            -> "Tournoi terminé — Classement"
                         EtapeClient.CHANGEMENT_DE_MOUVEMENT    -> "Changement de mouvement"
                         EtapeClient.AFFICHAGE_DETAILS_RESULTATS -> "Détails résultats"
+                        EtapeClient.AFFICHAGE_CLASSEMENT_PROVISOIRE -> "Classement provisoire"
                         EtapeClient.AFFICHAGE_DONNE            -> "Affichage donne"
                         EtapeClient.VERIFICATION_MAINS         -> "Vérification mains"
                         EtapeClient.VERIFICATION_MAINS_AFFICHAGE -> "Affichage vérification mains"
@@ -1041,10 +1157,11 @@ class ClientActivity : BaseActivity() {
                                     contratFinal = contratFinal.value,
                                     typeTournoi = tournoi.value?.second ?: "",
                                     codeArbitre = codeArbitre,
-                                    onEditEncheres = {
+                                    onEditEncheres = { version ->
                                         donneur = mouvement.value?.donnes?.getOrNull(
                                             mouvement.value?.indexDonneAJouer ?: 0
                                         )?.donneur ?: "N"
+                                        versionEncheres = version
                                         etape.value = EtapeClient.ENCHERES
                                     },
                                     onQuitter = {
@@ -1054,12 +1171,14 @@ class ClientActivity : BaseActivity() {
                                         mainsSelectionnees.value = null
                                         etape.value = EtapeClient.SELECTION_EQUIPE
                                     },
-                                    onAfficherMains = {
+                                    onAfficherMains = { mains ->
+                                        mainsPreexistantes.value = mains
                                         aCliqueAfficherMains.value = true
                                         visiteMainsEffectuee.value = true
                                         etape.value = EtapeClient.AFFICHAGE_MAINS
                                     },
-                                    onAfficherMainsPhoto = {
+                                    onAfficherMainsPhoto = { mains ->
+                                        mainsPreexistantes.value = mains
                                         aCliqueAfficherMains.value = true
                                         visiteMainsEffectuee.value = true
                                         etape.value = EtapeClient.AFFICHAGE_MAINS_PHOTO
@@ -1101,6 +1220,31 @@ class ClientActivity : BaseActivity() {
                                             }
                                             etape.value = EtapeClient.VERIFICATION_MAINS
                                         }
+                                    },
+                                    // 01/12/2026 (demande de Marco, essai réel avec 2 téléphones) : plus de
+                                    // bouton "Vérification des mains" séparé - il menait en fait vers le
+                                    // même écran de saisie, vide, dès qu'une équipe précédente avait validé
+                                    // le contrat SANS avoir eu le temps de photographier/saisir les mains
+                                    // (pas obligatoire - getEquipesAyantJoueDonne ne regarde que la table
+                                    // resultats, pas si des mains existent vraiment). Les boutons Manuel/
+                                    // Photo restent donc toujours les mêmes, et récupèrent ici les mains
+                                    // réelles d'une équipe précédente (s'il y en a) pour pré-remplir l'écran
+                                    // qui s'ouvre - toujours modifiable ensuite.
+                                    recupererMainsExistantes = { numeroDonne ->
+                                        val equipes = if (useLocal) withContext(Dispatchers.IO) {
+                                            DatabaseManager.getEquipesAyantJoueDonne(context, idTournoi, numeroDonne)
+                                        } else ClientNetworkUtils.getEquipesAyantJoueDonne(idTournoi, numeroDonne)
+                                        var trouvees: List<List<Carte>>? = null
+                                        for (eq in equipes) {
+                                            val dc = if (useLocal) withContext(Dispatchers.IO) {
+                                                DatabaseManager.getDonneComplete(context, idTournoi, numeroDonne, eq.equipeNS)
+                                            } else ClientNetworkUtils.recupererDonneComplete(idTournoi, numeroDonne, eq.equipeNS)
+                                            if (dc != null && dc.mains.size == 4) {
+                                                trouvees = listOf("N", "E", "S", "O").map { dc.mains[it] ?: emptyList() }
+                                                break
+                                            }
+                                        }
+                                        trouvees
                                     }
                                 )
                             }
@@ -1162,9 +1306,37 @@ class ClientActivity : BaseActivity() {
                                 val mvnt = mouvement.value ?: return@AppScaffold
                                 val donne = mvnt.donnes?.getOrNull(mvnt.indexDonneAJouer)
                                     ?: return@AppScaffold
-                                EncheresParJoueurScreen(donneur = donne.donneur) { contratInfo ->
-                                    contratFinal.value = contratInfo
-                                    etape.value = EtapeClient.MOUVEMENT_EN_COURS
+                                // 04/12/2026 (demande de Marco) : les maquettes v2/v3 (cartons)
+                                // sont désactivées côté UI (un seul bouton "Enchères" dans
+                                // MouvementScreen, toujours version 1) - code des branches 2/3
+                                // volontairement conservé ci-dessous (jamais atteint en usage
+                                // normal) si le sujet revient un jour.
+                                when (versionEncheres) {
+                                    1 -> EncheresParJoueurScreen(
+                                        numeroDonne = donne.numero,
+                                        donneur = donne.donneur
+                                    ) { contratInfo ->
+                                        contratFinal.value = contratInfo
+                                        etape.value = EtapeClient.MOUVEMENT_EN_COURS
+                                    }
+                                    3 -> EncheresCartonAutoScreen(
+                                        numeroDonne = donne.numero,
+                                        donneur = donne.donneur,
+                                        onRetour = { etape.value = EtapeClient.MOUVEMENT_EN_COURS },
+                                        onEnregistre = { contratInfo ->
+                                            contratFinal.value = contratInfo
+                                            etape.value = EtapeClient.MOUVEMENT_EN_COURS
+                                        }
+                                    )
+                                    else -> EncheresCartonScreen(
+                                        numeroDonne = donne.numero,
+                                        donneur = donne.donneur,
+                                        onRetour = { etape.value = EtapeClient.MOUVEMENT_EN_COURS },
+                                        onEnregistre = { contratInfo ->
+                                            contratFinal.value = contratInfo
+                                            etape.value = EtapeClient.MOUVEMENT_EN_COURS
+                                        }
+                                    )
                                 }
                             }
 
@@ -1174,6 +1346,7 @@ class ClientActivity : BaseActivity() {
                             EtapeClient.SAISIE_MAINS_RELAIS -> {}
                             EtapeClient.DIALOG_DEFAILLANCE -> {}
                             EtapeClient.AFFICHAGE_DETAILS_RESULTATS -> {}
+                            EtapeClient.AFFICHAGE_CLASSEMENT_PROVISOIRE -> {}
                             EtapeClient.AFFICHAGE_DONNE -> {}
                             EtapeClient.VERIFICATION_MAINS_AFFICHAGE -> {}
                             EtapeClient.ERREUR -> {}
@@ -1329,39 +1502,40 @@ class ClientActivity : BaseActivity() {
                                             mvnt
                                         )
                                     },
-                                    // ── Classement provisoire sur les donnes déjà jouées ──
-                                    // Charge les détails disponibles et navigue vers
-                                    // AFFICHAGE_DETAILS_RESULTATS. Le retour reviendra
-                                    // sur CHANGEMENT_DE_MOUVEMENT grâce à etapeRetourDetails.
+                                    // ── Classement provisoire (équipe/rang/points) sur les ──
+                                    // mouvements déjà terminés. 29/10/2026 (demande de Marco) :
+                                    // auparavant ce bouton affichait le détail brut des donnes ;
+                                    // il affiche maintenant un vrai classement, comme en fin de
+                                    // tournoi, via AFFICHAGE_CLASSEMENT_PROVISOIRE.
                                     onClassementProvisoire = {
-                                        coroutineScope.launch {
-                                            try {
-                                                val details = withContext(Dispatchers.IO) {
-                                                    if (useLocal) DatabaseManager.getDonneResultatDetails(
-                                                        context,
-                                                        tournoiId
+                                        val mvnt = mvntTermineNumero.value
+                                        if (mvnt == null) {
+                                            Log.w("ClientActivity", "⚠️ Classement provisoire demandé sans mouvement terminé")
+                                        } else {
+                                            coroutineScope.launch {
+                                                try {
+                                                    val classement = chargerClassementProvisoireMouvement(mvnt)
+                                                    if (classement != null) {
+                                                        classementProvisoireAffiche = classement
+                                                        mvntClassementProvisoireAffiche = mvnt
+                                                        etapeRetourClassementProvisoire = EtapeClient.CHANGEMENT_DE_MOUVEMENT
+                                                        etape.value = EtapeClient.AFFICHAGE_CLASSEMENT_PROVISOIRE
+                                                    } else {
+                                                        afficherErreur(
+                                                            "Impossible de charger le classement provisoire.",
+                                                            EtapeClient.CHANGEMENT_DE_MOUVEMENT
+                                                        )
+                                                    }
+                                                } catch (e: Exception) {
+                                                    Log.e(
+                                                        "ClientActivity",
+                                                        "❌ Erreur classement provisoire : ${e.message}"
                                                     )
-                                                    else ClientNetworkUtils.recupererDetailsDonnes(
-                                                        tournoiId
-                                                    )
-                                                }
-                                                if (details != null) {
-                                                    listeDetailsDonnes = details
-                                                    // Retour vers CHANGEMENT_DE_MOUVEMENT après consultation
-                                                    etapeRetourDetails =
+                                                    afficherErreur(
+                                                        "Impossible de charger le classement provisoire.",
                                                         EtapeClient.CHANGEMENT_DE_MOUVEMENT
-                                                    etape.value =
-                                                        EtapeClient.AFFICHAGE_DETAILS_RESULTATS
+                                                    )
                                                 }
-                                            } catch (e: Exception) {
-                                                Log.e(
-                                                    "ClientActivity",
-                                                    "❌ Erreur classement provisoire : ${e.message}"
-                                                )
-                                                afficherErreur(
-                                                    "Impossible de charger le classement provisoire.",
-                                                    EtapeClient.CHANGEMENT_DE_MOUVEMENT
-                                                )
                                             }
                                         }
                                     },
@@ -1543,7 +1717,41 @@ class ClientActivity : BaseActivity() {
                                                     Log.e("ClientActivity", "Erreur détails", e)
                                                 }
                                             }
-                                        }
+                                        },
+                                        // 29/10/2026 (demande de Marco) : le mouvement 3 ne
+                                        // passe jamais par l'écran de classement provisoire
+                                        // habituel (CHANGEMENT_DE_MOUVEMENT), puisqu'il n'y a
+                                        // pas de mouvement suivant après le dernier — on
+                                        // arrive directement ici, au classement final. On
+                                        // propose donc ici de consulter le classement de
+                                        // chaque mouvement pris isolément (1, 2 et 3).
+                                        extraContent = if (tournoi.value?.second == "par4equ2t21d") {
+                                            {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    for (m in 1..3) {
+                                                        OutlinedButton(
+                                                            onClick = {
+                                                                scope.launch {
+                                                                    val cl = chargerClassementProvisoireMouvement(m)
+                                                                    if (cl != null) {
+                                                                        classementProvisoireAffiche = cl
+                                                                        mvntClassementProvisoireAffiche = m
+                                                                        etapeRetourClassementProvisoire = EtapeClient.TOURNOI_TERMINE
+                                                                        etape.value = EtapeClient.AFFICHAGE_CLASSEMENT_PROVISOIRE
+                                                                    }
+                                                                }
+                                                            },
+                                                            modifier = Modifier.weight(1f)
+                                                        ) {
+                                                            Text("Mvt $m")
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } else null
                                     )
                                 }
                             }

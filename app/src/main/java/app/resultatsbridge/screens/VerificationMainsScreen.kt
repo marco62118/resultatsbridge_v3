@@ -1,14 +1,9 @@
 ﻿// ÉCRAN : Vérification des mains — affiche les 4 mains avant validation de la donne
 package app.resultatsbridge.screens
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -19,6 +14,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.resultatsbridge.common.model.EquipeDonneInfo
+import app.resultatsbridge.common.ui.components.BoutonRetour
 
 /**
  * Écran affichant la liste des équipes ayant joué une donne
@@ -38,19 +34,20 @@ fun VerificationMainsScreen(
             .fillMaxSize()
             .padding(16.dp)
     ) {
-        // En-tête
+        // 26/10/2026 : bouton Retour remis — le retour système ne ramène pas à la bonne
+        // page sur cet écran (pas de vrai back-stack, juste un état dans ClientActivity),
+        // bug constaté par Marco. Titre en blanc.
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Box(Modifier.size(40.dp).background(Color.Red, CircleShape).clickable { onBack() }, contentAlignment = Alignment.Center) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = Color.White, modifier = Modifier.size(22.dp))
-            }
+            BoutonRetour(onClick = onBack)
             Text(
                 text = "Vérification Donne $numeroDonne",
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary
+                color = Color.White
             )
         }
 
@@ -71,9 +68,10 @@ fun VerificationMainsScreen(
             ) {
                 Text(
                     text = errorMessage,
-                    fontSize = 16.sp,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center,
-                    color = Color.Red
+                    color = Color(0xFFFF0000)
                 )
             }
         } else {
@@ -113,27 +111,22 @@ fun VerificationMainsScreen(
 }
 
 
+// 26/10/2026 : seulement les équipes (NS X contre EO Y), jamais le contrat — cet écran
+// précède la vérification des cartes, le contrat ne doit pas influencer qui vérifie
+// (demande de Marco, même principe que VerificationDonneEcran).
 @Composable
 private fun EquipeItem(info: EquipeDonneInfo) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
-        Column(
+        Text(
+            text = "NS ${info.equipeNS} contre EO ${info.equipeEO}",
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(12.dp)
-        ) {
-            Text(
-                text = "NS ${info.equipeNS} vs EO ${info.equipeEO}",
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold
-            )
-            Text(
-                text = "Contrat : ${info.contrat} par ${info.declarant}",
-                fontSize = 14.sp,
-                color = Color.Gray
-            )
-        }
+        )
     }
 }

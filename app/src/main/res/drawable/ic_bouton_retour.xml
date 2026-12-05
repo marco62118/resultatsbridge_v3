@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Converti depuis design/bouton-retour.svg (fourni par Marco le 26/10/2026).
+     Le texte "Retour" du SVG n'est pas repris ici (un VectorDrawable ne peut pas
+     dessiner de texte) : il est ajouté par-dessus en Compose, voir BoutonRetour.kt. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="56dp"
+    android:height="56dp"
+    android:viewportWidth="56"
+    android:viewportHeight="56">
+    <path
+        android:fillColor="#E24B4A"
+        android:pathData="M0,28 A28,28 0 1,0 56,28 A28,28 0 1,0 0,28 Z"/>
+    <group
+        android:translateX="16"
+        android:translateY="7">
+        <path
+            android:pathData="M5,12 h14"
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="2"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:fillColor="#00000000"/>
+        <path
+            android:pathData="M5,12 l6,6"
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="2"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:fillColor="#00000000"/>
+        <path
+            android:pathData="M5,12 l6,-6"
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="2"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:fillColor="#00000000"/>
+    </group>
+</vector>

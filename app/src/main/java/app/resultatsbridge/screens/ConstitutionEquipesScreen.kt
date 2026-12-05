@@ -15,6 +15,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -351,40 +353,17 @@ fun ConstitutionEquipesScreen(
     Column(modifier = Modifier.fillMaxSize().padding(vertical = 16.dp)) {
 
         if (estMitchell) {
-            Text(
-                "Constitution des équipes",
-                style = MaterialTheme.typography.titleMedium
-            )
-            Spacer(Modifier.height(4.dp))
-            // 06/08/2026 : "Équipe n°X" remonté ici, sur la même ligne que le
-            // compte/parité des équipes (au lieu d'être répété dans la colonne de
-            // droite) - le libellé "Équipes constituées :" est supprimé, il ne
-            // reste que le chiffre et le statut. Chaque texte est aligné avec sa
-            // colonne respective (même poids 1f que les 2 colonnes ci-dessous) :
-            // le compte/parité au-dessus de la colonne de gauche (joueurs
-            // disponibles), "Équipe n°X" au-dessus de la colonne de droite.
-            Row(modifier = Modifier.fillMaxWidth()) {
+            // 25/10/2026 : titre + compte/parité + "Équipe n°X" déplacés dans la
+            // colonne de droite ci-dessous (demande de Marco), en blanc pour rester
+            // lisibles sur le fond vert - ça libère le haut de la colonne de gauche
+            // (joueurs disponibles), qui n'a plus rien au-dessus et remonte d'autant.
+            // Affiché ici seulement une fois le récapitulatif affiché (afficherEquipes),
+            // où il n'y a plus de 2 colonnes pour l'accueillir.
+            if (afficherEquipes) {
                 Text(
-                    "${equipes.size}" +
-                            when {
-                                equipes.isEmpty()     -> ""
-                                equipes.size % 2 == 0 -> " ✅ nombre pair"
-                                else                  -> " ⚠️ nombre impair"
-                            },
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (equipes.isNotEmpty() && equipes.size % 2 != 0)
-                        MaterialTheme.colorScheme.error
-                    else
-                        MaterialTheme.colorScheme.onSurface
+                    "Constitution des équipes",
+                    style = MaterialTheme.typography.titleMedium
                 )
-                if (!afficherEquipes) {
-                    Text(
-                        "Équipe n°$numeroEquipe",
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                }
             }
         } else {
             Text(
@@ -431,15 +410,56 @@ fun ConstitutionEquipesScreen(
                         .weight(1f)
                         .fillMaxHeight()
                 ) {
-                    // 06/08/2026 : "Équipe n°X" remonté dans l'en-tête commun ci-dessus
-                    // (sur la même ligne que le compte d'équipes), plus répété ici.
+                    // 25/10/2026 : titre + compte/parité + "Équipe n°X", déplacés ici
+                    // depuis l'en-tête partagé au-dessus des 2 colonnes (demande de
+                    // Marco) - en blanc pour rester lisibles sur le fond vert.
+                    if (estMitchell) {
+                        Text(
+                            "Constitution des équipes",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.White
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "${equipes.size}" +
+                                    when {
+                                        equipes.isEmpty()     -> ""
+                                        equipes.size % 2 == 0 -> " ✅ nombre pair"
+                                        else                  -> " ⚠️ nombre impair"
+                                    },
+                            style = MaterialTheme.typography.bodyMedium,
+                            // 25/10/2026 : rouge vif simple (Color.Red) au lieu de
+                            // MaterialTheme.colorScheme.error - ce dernier est trop terne
+                            // sur le fond vert, pas assez visible (demande de Marco).
+                            color = if (equipes.isNotEmpty() && equipes.size % 2 != 0)
+                                Color.Red
+                            else
+                                Color.White
+                        )
+                        Spacer(Modifier.height(4.dp))
+                    }
+                    Text(
+                        "Équipe n°$numeroEquipe",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White
+                    )
+                    Spacer(Modifier.height(8.dp))
 
                     // 06/08/2026 : partie haute (variable) mise dans sa propre Column avec
                     // weight(1f) - elle absorbe seule l'espace disponible, ce qui repousse la
                     // partie basse (label "Nouveau joueur :", champs, boutons Ajouter/Importer)
                     // à une position TOUJOURS fixe en bas de l'écran, quel que soit le contenu
                     // affiché au-dessus (case "Valider les équipes" visible ou non, etc.).
-                    Column(modifier = Modifier.weight(1f)) {
+                    // 25/10/2026 : verticalScroll ajouté - depuis que le titre/compteur/
+                    // "Équipe n°X" sont montés dans cette colonne (plus haut), le contenu
+                    // (emplacements joueur 1/2 + boutons) pouvait dépasser l'espace restant
+                    // sur un petit écran et se faire rogner (bouton "Valider les équipes"
+                    // tronqué, signalé par Marco) - avec le scroll, rien n'est plus coupé.
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState())
+                    ) {
 
                     // 06/08/2026 : hauteur réservée fixe pour chaque emplacement joueur (que la
                     // carte soit affichée ou non) - avant, les boutons ci-dessous (Valider
@@ -515,7 +535,12 @@ fun ConstitutionEquipesScreen(
                     if (estMitchell && equipes.size >= 4 && equipes.size % 2 == 0) {
                         // Espace agrandi (05/08 : 12dp → 06/08 : 32dp) pour bien séparer ce
                         // bouton du précédent et éviter un clic sur le mauvais bouton.
-                        Spacer(Modifier.height(32.dp))
+                        // 25/10/2026 : ramené à 12dp - avec le texte d'en-tête déplacé dans
+                        // cette colonne (voir plus haut), 32dp poussait "Valider les équipes"
+                        // hors de l'écran (demande de Marco). Le risque de mauvais clic que
+                        // visait le 32dp est de toute façon déjà couvert par la hauteur fixe
+                        // des emplacements joueur 1/2 ci-dessus, qui ne bougent plus.
+                        Spacer(Modifier.height(6.dp))
                         Button(
                             onClick = {
                                 val numerosManquants = (1..equipes.size).filter { n ->
@@ -571,7 +596,7 @@ fun ConstitutionEquipesScreen(
                     // Prénom/Nom et boutons Ajouter à l'équipe / Importer les joueurs. Reste
                     // toujours à la même position en bas de l'écran (voir commentaire ci-dessus).
                     Column {
-                        Spacer(Modifier.height(24.dp))
+                        Spacer(Modifier.height(6.dp))
 
                         Text("Nouveau joueur :", style = MaterialTheme.typography.titleSmall)
                     OutlinedTextField(
@@ -583,7 +608,7 @@ fun ConstitutionEquipesScreen(
                         modifier      = Modifier.fillMaxWidth(),
                         singleLine    = true
                     )
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(6.dp))
                     OutlinedTextField(
                         value         = nouveauNom,
                         onValueChange = { nouveauNom = it },
@@ -602,7 +627,9 @@ fun ConstitutionEquipesScreen(
                                     return@Button
                                 }
                                 scope.launch {
-                                    val nomSaisi    = nouveauNom.trim()
+                                    // 20/10/2026 : le nom de famille en majuscules (convention
+                                    // administrative francaise), le prenom reste tel que saisi.
+                                    val nomSaisi    = nouveauNom.trim().uppercase()
                                     val prenomSaisi = nouveauPrenom.trim()
                                     val joueurCree = if (modeOnline) {
                                         withContext(Dispatchers.IO) {
@@ -642,7 +669,7 @@ fun ConstitutionEquipesScreen(
                     }
 
                     if (!modeOnline) {
-                        Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(8.dp))
                         Button(
                             onClick = {
                                 // Garde synchrone : un double-clic rapide peut déclencher 2 clics
@@ -674,24 +701,25 @@ fun ConstitutionEquipesScreen(
                                         importEnCours = false
                                         return@launch
                                     }
-                                    var nbAjoutes = 0
-                                    joueursFetches.forEach { joueur ->
-                                        val dejaPresent = joueursDispo.any {
-                                            it.nom.uppercase() == joueur.nom.uppercase() &&
-                                            it.prenom.uppercase() == joueur.prenom.uppercase()
-                                        } || equipes.any { e ->
-                                            (e.joueur1.nom.uppercase() == joueur.nom.uppercase() && e.joueur1.prenom.uppercase() == joueur.prenom.uppercase()) ||
-                                            (e.joueur2.nom.uppercase() == joueur.nom.uppercase() && e.joueur2.prenom.uppercase() == joueur.prenom.uppercase())
-                                        }
-                                        if (!dejaPresent) {
-                                            val cree = DatabaseManager.ajouterNouveauJoueur(context, joueur.nom, joueur.prenom)
-                                            if (cree != null) { joueursDispo.add(cree); nbAjoutes++ }
-                                        }
+                                    // 20/10/2026 : reutilise desormais la meme logique que le bouton
+                                    // "Importer les joueurs du serveur" de l'ecran organisateur - avant,
+                                    // ce bouton se contentait d'AJOUTER les joueurs manquants (par
+                                    // comparaison de nom, avec un nouvel ID local negatif a chaque fois,
+                                    // meme pour un vrai membre du site) et ne supprimait jamais rien.
+                                    // Desormais : vrai merge + suppression de tout joueur absent du
+                                    // site (y compris les noms inventes localement), demande explicite
+                                    // de Marco.
+                                    withContext(Dispatchers.IO) {
+                                        DatabaseManager.importerJoueursLocaux(context, joueursFetches)
                                     }
-                                    val sortedList = joueursDispo.sortedBy { it.prenom.lowercase() }
+                                    val idsOccupes = equipes.flatMap { listOf(it.joueur1.idJoueur, it.joueur2.idJoueur) }.toSet() +
+                                        setOfNotNull(joueur1?.idJoueur, joueur2?.idJoueur)
+                                    val sortedList = withContext(Dispatchers.IO) {
+                                        DatabaseManager.getTousLesJoueurs(context)
+                                    }.filter { it.idJoueur !in idsOccupes }.sortedBy { it.prenom.lowercase() }
                                     joueursDispo.clear()
                                     joueursDispo.addAll(sortedList)
-                                    msgImport = "✅ $nbAjoutes joueur(s) importé(s) depuis le serveur"
+                                    msgImport = "✅ ${sortedList.size} joueur(s) disponible(s) après import"
                                     importEnCours = false
                                 }
                             },

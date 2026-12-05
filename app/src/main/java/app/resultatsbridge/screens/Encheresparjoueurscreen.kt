@@ -6,9 +6,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -18,12 +15,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import app.resultatsbridge.common.ui.components.BoutonRetour
 import app.resultatsbridge.common.ui.components.SymboleSuite
 import app.resultatsbridge.common.ui.components.TextSuites
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.resultatsbridge.common.model.AnnonceJoueur
@@ -38,10 +38,13 @@ val VERT_BOUTON = Color(0xFF004D00)  // ✅ vert plus foncé
 // =====================================================
 @Composable
 fun EncheresParJoueurScreen(
+    numeroDonne: Int,
     donneur: String,
     onEnregistre: (ContratInfo?) -> Unit
 ) {
-    val joueurs      = listOf("N", "E", "S", "O")
+    // 04/12/2026 (demande de Marco) : la saisie doit commencer par le donneur (ordre réel
+    // des enchères), pas toujours par Nord - rotation N→E→S→O à partir du donneur.
+    val joueurs      = ordreEncheresDepuisDonneur(donneur)
     val nomsComplets = mapOf("N" to "Nord", "E" to "Est", "S" to "Sud", "O" to "Ouest")
 
     var indexJoueurActuel by remember { mutableStateOf(0) }
@@ -71,8 +74,22 @@ fun EncheresParJoueurScreen(
                     .verticalScroll(scrollState)
                     .padding(horizontal = 8.dp, vertical = 4.dp)
             ) {
-                // ✅ "Enchères de ..."
-                BandeauJoueur(nom = "Enchères de $nomJoueur")
+                // ✅ Contexte de la donne (demande de Marco du 28/11/2026)
+                Text(
+                    text       = "Donne N° $numeroDonne   —   Donneur ${nomsComplets[donneur.uppercase()] ?: donneur}",
+                    color      = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize   = 14.sp,
+                    textAlign  = TextAlign.Center,
+                    modifier   = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(4.dp))
+
+                // ✅ "Enchères de ..." — 04/12/2026 (demande de Marco) : le 1er joueur demandé
+                // est désormais le vrai donneur (plus toujours Nord), donc marqué explicitement
+                // "(Donneur)" pour éviter toute confusion sur l'ordre.
+                val suffixeDonneur = if (indexJoueurActuel == 0) " (Donneur)" else ""
+                BandeauJoueur(nom = "Enchères de $nomJoueur$suffixeDonneur")
 
                 // Zone pavés
                 Box(
@@ -185,15 +202,11 @@ fun EncheresParJoueurScreen(
                     Spacer(modifier = Modifier.weight(1f))
                 }
 
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.clickable { onEnregistre(null) }.padding(horizontal = 12.dp, vertical = 4.dp)
-                ) {
-                    Box(modifier = Modifier.size(52.dp).background(Color.Red, CircleShape), contentAlignment = Alignment.Center) {
-                        Icon(imageVector = Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Retour", tint = Color.White, modifier = Modifier.size(30.dp))
-                    }
-                    Text("Retour", color = Color.Red, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
+                BoutonRetour(
+                    onClick = { onEnregistre(null) },
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    size = 52.dp
+                )
             }
 
         } else {
@@ -316,28 +329,30 @@ fun clePave(ann: String): String = when {
 // =====================================================
 @Composable
 fun PaveAnnonce(annonce: String) {
+    // 29/11/2026 (demande de Marco) : les cartons ne servent que de présentation (jamais de
+    // bouton), donc rétrécis en largeur (padding réduit) pour en loger davantage par ligne.
     val texte       = formaterAnnonce(annonce)
     val couleurFond = when (annonce) {
-        "Passe"     -> Color(0xFFE8F5E9)
-        "Contre"    -> Color(0xFFFFEBEE)
-        "Surcontre" -> Color(0xFFE3F2FD)
-        else        -> Color.White
+        "Passe", "Pass" -> VERT_BOUTON
+        "Contre"        -> Color(0xFFFFEBEE)
+        "Surcontre"     -> Color(0xFFE3F2FD)
+        else            -> Color.White
     }
     val couleurBord = when (annonce) {
-        "Passe"     -> Color(0xFF388E3C)
-        "Contre"    -> Color.Red
-        "Surcontre" -> Color(0xFF1565C0)
-        else        -> Color.Gray
+        "Passe", "Pass" -> Color(0xFF388E3C)
+        "Contre"        -> Color.Red
+        "Surcontre"     -> Color(0xFF1565C0)
+        else            -> Color.Gray
     }
-    Surface(
+    Surface( 
         color  = couleurFond,
         shape  = RoundedCornerShape(6.dp),
         border = BorderStroke(1.5.dp, couleurBord)
     ) {
         TextSuites(
             text       = texte,
-            modifier   = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            fontSize   = 15.sp,
+            modifier   = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+            fontSize   = 20.sp,
             fontWeight = FontWeight.Bold,
             color      = couleurAnnonce(annonce),
             maxLines   = 1
@@ -356,8 +371,11 @@ fun EtapeFinaleEncheres(
     onEnregistre: (ContratInfo?) -> Unit,
     onCorrigerOuest: () -> Unit
 ) {
-    val nomsComplets = mapOf("N" to "Nord", "E" to "Est", "S" to "Sud", "O" to "Ouest")
-    val scrollState  = rememberScrollState()
+    val nomsComplets  = mapOf("N" to "Nord", "E" to "Est", "S" to "Sud", "O" to "Ouest")
+    val scrollState   = rememberScrollState()
+    // 04/12/2026 : le dernier joueur à enchérir n'est plus toujours Ouest depuis que la saisie
+    // commence par le donneur - calculé ici pour le libellé du bouton "Corriger".
+    val dernierJoueur = ordreEncheresDepuisDonneur(donneur).last()
 
     Column(modifier = Modifier.fillMaxSize()) {
         Column(
@@ -412,7 +430,7 @@ fun EtapeFinaleEncheres(
             verticalAlignment = Alignment.CenterVertically
         ) {
             BoutonEnchere(
-                texte    = "◀ Corriger Ouest",
+                texte    = "◀ Corriger ${nomsComplets[dernierJoueur]}",
                 couleur  = Color(0xFF795548),
                 modifier = Modifier.weight(1.2f)
             ) { onCorrigerOuest() }
@@ -427,15 +445,11 @@ fun EtapeFinaleEncheres(
                 onEnregistre(contratInfo)
             }
 
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.clickable { onEnregistre(null) }.padding(horizontal = 12.dp, vertical = 4.dp)
-            ) {
-                Box(modifier = Modifier.size(52.dp).background(Color.Red, CircleShape), contentAlignment = Alignment.Center) {
-                    Icon(imageVector = Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Retour", tint = Color.White, modifier = Modifier.size(30.dp))
-                }
-                Text("Retour", color = Color.Red, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            }
+            BoutonRetour(
+                onClick = { onEnregistre(null) },
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                size = 52.dp
+            )
         }
     }
 }
@@ -498,13 +512,16 @@ fun GrilleAnnoncesLibre(onAnnonceClick: (String) -> Unit) {
 // =====================================================
 @Composable
 fun BoutonEnchere(
-    texte    : String,
-    couleur  : Color,
-    modifier : Modifier = Modifier,
-    onClick  : () -> Unit
+    texte      : String,
+    couleur    : Color,
+    modifier   : Modifier = Modifier,
+    texteColor : Color = Color.White,
+    fontSize   : TextUnit = 13.sp,
+    hauteur    : Dp = 44.dp,
+    onClick    : () -> Unit
 ) {
     Surface(
-        modifier = modifier.height(44.dp).clickable { onClick() },
+        modifier = modifier.height(hauteur).clickable { onClick() },
         color    = couleur,
         shape    = RoundedCornerShape(6.dp),
         border   = BorderStroke(1.dp, Color.Black)
@@ -512,9 +529,9 @@ fun BoutonEnchere(
         Box(contentAlignment = Alignment.Center) {
             Text(
                 text       = texte,
-                color      = Color.White,
+                color      = texteColor,
                 fontWeight = FontWeight.Bold,
-                fontSize   = 13.sp,
+                fontSize   = fontSize,
                 textAlign  = TextAlign.Center,
                 modifier   = Modifier.padding(horizontal = 4.dp)
             )
@@ -525,6 +542,14 @@ fun BoutonEnchere(
 // =====================================================
 //  UTILITAIRES
 // =====================================================
+// 04/12/2026 (demande de Marco) : ordre réel de parole aux enchères, en commençant par le
+// donneur (rotation N→E→S→O) - utilisé pour la saisie ET pour savoir qui enchérit en dernier.
+fun ordreEncheresDepuisDonneur(donneur: String): List<String> {
+    val base         = listOf("N", "E", "S", "O")
+    val indexDonneur = base.indexOf(donneur.uppercase()).coerceAtLeast(0)
+    return (0..3).map { base[(indexDonneur + it) % 4] }
+}
+
 fun reconstruireOrdreChronologique(
     annoncesParJoueur: Map<String, List<String>>,
     donneur: String
@@ -607,6 +632,6 @@ fun couleurAnnonce(annonce: String): Color = when {
     annonce.contains("♥") || annonce.contains("♦") -> Color(0xFFB71C1C)
     annonce == "Contre"                             -> Color.Red
     annonce == "Surcontre"                          -> Color(0xFF000080)
-    annonce == "Passe"                              -> Color(0xFF006400)
+    annonce == "Passe" || annonce == "Pass"         -> Color.White
     else                                            -> Color.Black
 }

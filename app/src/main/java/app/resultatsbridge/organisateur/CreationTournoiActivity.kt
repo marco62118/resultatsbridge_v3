@@ -224,18 +224,26 @@ class CreationTournoiActivity : BaseActivity() {
                                 if (!estBloque) {
                                     val r = resultatEnAttente
                                     if (r != null) {
-                                        // Étape 3 : lance la revue des équipes (positions +
-                                        // enregistrement réel), le tournoi vient d'être créé.
-                                        val intentEtape3 = Intent(this@CreationTournoiActivity, ConstitutionEquipesActivity::class.java).apply {
-                                            putExtra("id_tournoi", r.first)
-                                            putExtra("type_tournoi", r.second)
-                                            putExtra("nombre_equipes", r.third)
-                                            putExtra("mode_online", modeOnline)
-                                            putExtra("ip_serveur", ipServeur)
-                                            putParcelableArrayListExtra("equipes", ArrayList(equipesRecues))
-                                            putParcelableArrayListExtra("joueurs_restants", ArrayList(joueursRestantsRecus))
+                                        scope.launch {
+                                            // 25/10/2026 : attribue les donnes préparées avant
+                                            // tournoi (voir commentaire équivalent côté Mitchell).
+                                            withContext(Dispatchers.IO) {
+                                                if (modeOnline) ClientNetworkUtils.attribuerDonnesAuTournoi(r.first)
+                                                else DatabaseManager.attribuerDonnesAuTournoi(this@CreationTournoiActivity, r.first)
+                                            }
+                                            // Étape 3 : lance la revue des équipes (positions +
+                                            // enregistrement réel), le tournoi vient d'être créé.
+                                            val intentEtape3 = Intent(this@CreationTournoiActivity, ConstitutionEquipesActivity::class.java).apply {
+                                                putExtra("id_tournoi", r.first)
+                                                putExtra("type_tournoi", r.second)
+                                                putExtra("nombre_equipes", r.third)
+                                                putExtra("mode_online", modeOnline)
+                                                putExtra("ip_serveur", ipServeur)
+                                                putParcelableArrayListExtra("equipes", ArrayList(equipesRecues))
+                                                putParcelableArrayListExtra("joueurs_restants", ArrayList(joueursRestantsRecus))
+                                            }
+                                            constitutionEtape3Launcher.launch(intentEtape3)
                                         }
-                                        constitutionEtape3Launcher.launch(intentEtape3)
                                     }
                                 }
                             }) {
@@ -489,6 +497,14 @@ class CreationTournoiActivity : BaseActivity() {
                                                     "CreationTournoiActivity",
                                                     "✅ Tournoi Mitchell créé ID=${resultat.idTournoi}"
                                                 )
+                                                // 25/10/2026 : attribue les donnes préparées avant
+                                                // tournoi (bug du 05/08 jamais corrigé pour ce chemin -
+                                                // ce chemin de création directe ne passait jamais par
+                                                // OrganisateurActivity.creationLauncher qui le faisait).
+                                                withContext(Dispatchers.IO) {
+                                                    if (modeOnline) ClientNetworkUtils.attribuerDonnesAuTournoi(resultat.idTournoi)
+                                                    else DatabaseManager.attribuerDonnesAuTournoi(this@CreationTournoiActivity, resultat.idTournoi)
+                                                }
                                                 // Étape 3 : lance la revue des équipes (positions +
                                                 // enregistrement réel), le tournoi vient d'être créé.
                                                 val intentEtape3 = Intent(this@CreationTournoiActivity, ConstitutionEquipesActivity::class.java).apply {
@@ -573,6 +589,12 @@ class CreationTournoiActivity : BaseActivity() {
                                                         "CreationTournoiActivity",
                                                         "✅ Tournoi Howell créé ID=${resultat.idTournoi}"
                                                     )
+                                                    // 25/10/2026 : attribue les donnes préparées avant
+                                                    // tournoi (voir commentaire équivalent côté Mitchell).
+                                                    withContext(Dispatchers.IO) {
+                                                        if (modeOnline) ClientNetworkUtils.attribuerDonnesAuTournoi(resultat.idTournoi)
+                                                        else DatabaseManager.attribuerDonnesAuTournoi(this@CreationTournoiActivity, resultat.idTournoi)
+                                                    }
                                                     // Étape 3 : lance la revue des équipes
                                                     // (positions + enregistrement réel).
                                                     val intentEtape3 = Intent(this@CreationTournoiActivity, ConstitutionEquipesActivity::class.java).apply {

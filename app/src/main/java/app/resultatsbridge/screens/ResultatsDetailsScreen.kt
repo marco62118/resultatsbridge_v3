@@ -14,9 +14,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -30,6 +27,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.TextStyle
 import app.resultatsbridge.client.ClientNetworkUtils
 import app.resultatsbridge.common.EcranPleinScaffold
+import app.resultatsbridge.common.ui.components.BoutonRetour
 import app.resultatsbridge.common.ui.components.TextSuites
 import app.resultatsbridge.organisateur.data.DatabaseManager
 import app.resultatsbridge.common.model.DonneResultatDetail
@@ -75,7 +73,11 @@ fun RowScope.TableCell(
             .fillMaxHeight()
             .then(modifier)
             .background(backgroundColor)
-            .padding(vertical = 10.dp),
+            // 29/10/2026 (demande de Marco) : 10.dp de marge verticale dans une
+            // ligne de 36.dp ne laissait que 16.dp pour le texte, tronquant les
+            // chiffres (17.sp) en bas. Réduit à 2.dp — le Box est déjà centré
+            // verticalement (contentAlignment), cette marge n'était pas utile.
+            .padding(vertical = 2.dp),
         contentAlignment = Alignment.Center
     ) {
         TextSuites(
@@ -355,11 +357,12 @@ fun ResultatsDetailsScreen(
 
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Box(Modifier.size(40.dp).background(Color.Red, CircleShape).clickable { onBack() }, contentAlignment = Alignment.Center) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = Color.White, modifier = Modifier.size(22.dp))
-                    }
+                    // 26/10/2026 : bouton Retour remis — même bug que VERIFICATION_MAINS
+                    // (pas de vrai back-stack), demande de Marco.
+                    BoutonRetour(onClick = onBack, size = 40.dp)
                     Text(
                         text = "Tournoi N° $idTournoi du $dateTournoi",
                         style = MaterialTheme.typography.titleSmall,

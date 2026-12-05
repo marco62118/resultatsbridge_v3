@@ -57,7 +57,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 private enum class SaisieMode { MANUEL, PHOTO }
-private enum class ModelePhoto { YOLO11, YOLO11_V30 }
+// 05/12/2026 (demande de Marco) : YOLO11 (Medium v29) et YOLO11_V30 (Medium v30) retirés -
+// Nano v30 promu modèle PAR DÉFAUT, Small v30 gardé en option de test.
+private enum class ModelePhoto { YOLO11_SMALL_V30, YOLO11_NANO_V30 }
 
 private data class DiagnosticDonne(
     val manquantes   : List<String>,           // codes absents des 52 (identifiés uniques)
@@ -156,14 +158,21 @@ private fun enregistrerRotationCalibree(context: Context, degres: Int) {
 }
 
 // Devine une rotation de départ à partir de l'EXIF de CETTE photo : orientation=6 (Samsung,
-// confirmé) → image brute déjà alignée sur le dataset, 0°. orientation=1 (Huawei, confirmé) ou
-// toute autre valeur → on tente 90°. Seulement utilisé comme point de départ lors de la
-// calibration initiale sur un nouvel appareil, jamais répété ensuite (voir rotationCalibreeOuNull).
+// confirmé) → image brute déjà alignée sur le dataset, on ne fait rien (0°). orientation=1
+// (Huawei, confirmé) → on tente 270° (05/12/2026 : 90° testé dans le mauvais sens par rapport
+// aux cartes sur le Huawei, confirmé par Marco en visualisant la photo+box - le texte des box
+// se retrouvait à l'envers). Toute autre valeur (appareil non encore rencontré) → 0° par défaut,
+// pas de supposition. Seulement utilisé comme point de départ lors de la calibration initiale
+// sur un nouvel appareil, jamais répété ensuite (voir rotationCalibreeOuNull).
 private fun rotationInitialeDepuisExif(file: File): Int {
     val orientation = try {
         ExifInterface(file.absolutePath).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
     } catch (_: Exception) { ExifInterface.ORIENTATION_NORMAL }
-    return if (orientation == ExifInterface.ORIENTATION_ROTATE_90) 0 else 90
+    return when (orientation) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> 0
+        ExifInterface.ORIENTATION_NORMAL -> 270
+        else -> 0
+    }
 }
 
 // Seuil de qualité utilisé pour juger une calibration de rotation : moins de la moitié des 13
@@ -363,10 +372,6 @@ private fun logEtRegrouperCandidats(candidats: List<Yolo11Detector.CardBox>, idx
     } catch (_: Exception) { return emptyList() }
 }
 
-private fun logTouteDetectionsBrutes(detector: Yolo11Detector, bmp: Bitmap, idxMain: Int): List<OccurrenceClasse> {
-    val candidats = try { detector.detectToutesCandidates(bmp) } catch (_: Exception) { emptyList() }
-    return logEtRegrouperCandidats(candidats, idxMain)
-}
 
 // 21/11/2026 : organigramme complet mis au point avec Marco (sa structure + nos précisions) :
 //   1. Compter les classes par main → trop (1a) / pas assez (1b)
@@ -393,7 +398,10 @@ private fun logTouteDetectionsBrutes(detector: Yolo11Detector, bmp: Bitmap, idxM
 private data class ResolutionCroisee(
     val cartesParMain: List<List<String>>,
     val confidencesParMain: List<Map<String, Float>>,
-    val lignesLog: List<String>
+    val lignesLog: List<String>,
+    // 05/12/2026 (demande de Marco) : nombre de cartes assignées par pure déduction (confiance
+    // 0%, jamais détectées même faiblement) par main - voir alerteEclairage dans PhotoSaisieContent.
+    val deductionsParMain: List<Int> = listOf(0, 0, 0, 0)
 )
 
 private data class EntreeResolution(val cx: Float, val confidence: Float)
@@ -504,10 +512,13 @@ private fun resoudreOrganigrammeComplet(occurrencesParMain: List<List<Occurrence
         liste
     }
     val confidencesParMain = (0..3).map { idx -> parMain[idx].mapValues { it.value.confidence } }
+    // 05/12/2026 : confiance exactement 0f = assignée par déduction ci-dessus (étape 2/8),
+    // jamais détectée même faiblement - voir ResolutionCroisee.deductionsParMain.
+    val deductionsParMain = (0..3).map { idx -> parMain[idx].values.count { it.confidence == 0f } }
 
     // 21/11/2026 : dédoublonnage - un "doute" non résolu (⏳) peut se reloguer identique à chaque
     // passage du bouclage à point fixe tant que d'autres classes changent encore ailleurs.
-    return ResolutionCroisee(cartesParMain, confidencesParMain, lignes.distinct())
+    return ResolutionCroisee(cartesParMain, confidencesParMain, lignes.distinct(), deductionsParMain)
 }
 
 private fun logAnalyseOccurrencesGlobales(occurrencesParMain: List<List<OccurrenceClasse>>): ResolutionCroisee {
@@ -988,7 +999,7 @@ private enum class EtapeBatch { CAPTURE, ATTENTE, CORRECTION }
 fun AffichageMainsBatchScreen(
     numeroDonne: Int,
     demarrerDirectement: Boolean = false,
-    initialModele: String = "YOLO11_V30",
+    initialModele: String = "YOLO11_NANO_V30",
     initialRotation90: Boolean = false,
     initialCartes: List<List<String>>? = null,
     onRetour: () -> Unit,
@@ -1000,7 +1011,8 @@ fun AffichageMainsBatchScreen(
 
     var etape          by remember { mutableStateOf(if (initialCartes != null) EtapeBatch.CORRECTION else EtapeBatch.CAPTURE) }
     var modele         by remember { mutableStateOf(when (initialModele) {
-        "YOLO11" -> ModelePhoto.YOLO11; else -> ModelePhoto.YOLO11_V30
+        "YOLO11_SMALL_V30" -> ModelePhoto.YOLO11_SMALL_V30
+        else -> ModelePhoto.YOLO11_NANO_V30
     }) }
     var modeleExpanded by remember { mutableStateOf(false) }
     var rotation90     by remember { mutableStateOf(initialRotation90) }
@@ -1026,8 +1038,8 @@ fun AffichageMainsBatchScreen(
     // 28/11/2026 (demande de Marco) : détecteur ONNX mis en cache (comme PhotoSaisieContent) -
     // création de session mesurée à ~800-1000ms, inutile de la refaire à chaque main alors que
     // les 4 mains d'une même donne utilisent le même modèle.
-    var yolo11       by remember { mutableStateOf<Yolo11Detector?>(null) }
-    var yolo11V30    by remember { mutableStateOf<Yolo11Detector?>(null) }
+    var yolo11SmallV30 by remember { mutableStateOf<Yolo11Detector?>(null) }
+    var yolo11NanoV30  by remember { mutableStateOf<Yolo11Detector?>(null) }
 
     // État correction
     var joueurActif     by remember { mutableStateOf(0) }
@@ -1277,45 +1289,39 @@ fun AffichageMainsBatchScreen(
                     Log.d("BridgeChrono", "Main $idx [$modele] chargement photo (${bmp.width}x${bmp.height}, rotation=$rotationDegrees°) : ${tPhoto - tDebut}ms")
                     bmpPourVisualiseur = bmp
                     val resultat = when (modele) {
-                        ModelePhoto.YOLO11   -> {
-                            // 21/11/2026 : modèle PAR DÉFAUT - YOLOv11 MEDIUM entraîné sur v29 (640x480,
-                            // promu après confirmation de Marco en session).
-                            // 22/11/2026 : seul modèle local restant - v21/small/v11/v12 retirés
-                            // (constantes ET fichiers .onnx) pour réduire la taille de l'APK distribué.
-                            // 28/11/2026 (demande de Marco) : détecteur mis en cache (yolo11) au lieu
-                            // d'être créé/fermé à chaque main - la création de session coûtait ~800-
-                            // 1000ms, inutile de la refaire 4 fois pour la même donne.
+                        ModelePhoto.YOLO11_SMALL_V30 -> {
+                            // 05/12/2026 (demande de Marco) : modèle de test YOLOv11 SMALL entraîné sur
+                            // le même dataset v30 que MEDIUM_V30 - voir MODEL_FILE_SMALL_V30. Objectif :
+                            // comparer vitesse/précision face au Medium v30 (actuel par défaut).
                             val tAvantDet = System.currentTimeMillis()
-                            val det = yolo11 ?: try {
-                                Yolo11Detector(context, Yolo11Detector.MODEL_FILE_MEDIUM_V29, inputHeight = 480).also { yolo11 = it }
+                            val det = yolo11SmallV30 ?: try {
+                                Yolo11Detector(context, Yolo11Detector.MODEL_FILE_SMALL_V30, inputHeight = 480).also { yolo11SmallV30 = it }
                             } catch (_: Exception) { null }
                             val tApresCreation = System.currentTimeMillis()
-                            Log.d("BridgeChrono", "Main $idx [YOLO11] récupération détecteur (création si 1ère main) : ${tApresCreation - tAvantDet}ms")
+                            Log.d("BridgeChrono", "Main $idx [YOLO11_SMALL_V30] récupération détecteur (création si 1ère main) : ${tApresCreation - tAvantDet}ms")
                             if (det == null) List(13) { "?" } to emptyMap()
                             else {
                                 val boxes = try { det.detectBoxes(bmp) } catch (_: Exception) { emptyList() }
                                 val tApresInference = System.currentTimeMillis()
-                                Log.d("BridgeChrono", "Main $idx [YOLO11] inférence (detectBoxes, 1 seul passage) : ${tApresInference - tApresCreation}ms")
+                                Log.d("BridgeChrono", "Main $idx [YOLO11_SMALL_V30] inférence (detectBoxes, 1 seul passage) : ${tApresInference - tApresCreation}ms")
                                 boxesPourVisualiseur = boxes
                                 analyserDetectionsLocales(boxes.map { Triple(it.code, it.cx, it.confidence) })
                             }
                         }
-                        ModelePhoto.YOLO11_V30 -> {
-                            // 26/11/2026 (demande de Marco) : modèle de test entraîné sur le dataset v30
-                            // (640x480 + augmentation), entraînement Colab terminé le 22/11 - voir
-                            // MODEL_FILE_MEDIUM_V30.
-                            // 28/11/2026 : détecteur mis en cache (yolo11V30), voir commentaire ci-dessus.
+                        ModelePhoto.YOLO11_NANO_V30 -> {
+                            // 05/12/2026 (demande de Marco) : modèle de test YOLOv11 NANO entraîné sur
+                            // le même dataset v30 que MEDIUM_V30/SMALL_V30 - voir MODEL_FILE_NANO_V30.
                             val tAvantDet = System.currentTimeMillis()
-                            val det = yolo11V30 ?: try {
-                                Yolo11Detector(context, Yolo11Detector.MODEL_FILE_MEDIUM_V30, inputHeight = 480).also { yolo11V30 = it }
+                            val det = yolo11NanoV30 ?: try {
+                                Yolo11Detector(context, Yolo11Detector.MODEL_FILE_NANO_V30, inputHeight = 480).also { yolo11NanoV30 = it }
                             } catch (_: Exception) { null }
                             val tApresCreation = System.currentTimeMillis()
-                            Log.d("BridgeChrono", "Main $idx [YOLO11_V30] récupération détecteur (création si 1ère main) : ${tApresCreation - tAvantDet}ms")
+                            Log.d("BridgeChrono", "Main $idx [YOLO11_NANO_V30] récupération détecteur (création si 1ère main) : ${tApresCreation - tAvantDet}ms")
                             if (det == null) List(13) { "?" } to emptyMap()
                             else {
                                 val boxes = try { det.detectBoxes(bmp) } catch (_: Exception) { emptyList() }
                                 val tApresInference = System.currentTimeMillis()
-                                Log.d("BridgeChrono", "Main $idx [YOLO11_V30] inférence (detectBoxes, 1 seul passage) : ${tApresInference - tApresCreation}ms")
+                                Log.d("BridgeChrono", "Main $idx [YOLO11_NANO_V30] inférence (detectBoxes, 1 seul passage) : ${tApresInference - tApresCreation}ms")
                                 boxesPourVisualiseur = boxes
                                 analyserDetectionsLocales(boxes.map { Triple(it.code, it.cx, it.confidence) })
                             }
@@ -1504,12 +1510,13 @@ fun AffichageMainsBatchScreen(
                     Box {
                         OutlinedButton(onClick = { modeleExpanded = true }, colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White), border = BorderStroke(1.dp, Color.White), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
                             Text(when (modele) {
-                                ModelePhoto.YOLO11 -> "YOLOv11m v29 🧪⚡"; else -> "YOLOv11m v30 ⚡"
+                                ModelePhoto.YOLO11_SMALL_V30 -> "YOLOv11s v30 🧪⚡"
+                                else -> "YOLOv11n v30 ⚡"
                             }, fontSize = 12.sp)
                         }
                         DropdownMenu(expanded = modeleExpanded, onDismissRequest = { modeleExpanded = false }) {
-                            DropdownMenuItem(text = { Text("YOLOv11m v30 ⚡ (par défaut)") }, onClick = { modele = ModelePhoto.YOLO11_V30; modeleExpanded = false })
-                            DropdownMenuItem(text = { Text("YOLOv11m v29 🧪⚡ (test local)") }, onClick = { modele = ModelePhoto.YOLO11; modeleExpanded = false })
+                            DropdownMenuItem(text = { Text("YOLOv11n v30 ⚡ (par défaut)") }, onClick = { modele = ModelePhoto.YOLO11_NANO_V30; modeleExpanded = false })
+                            DropdownMenuItem(text = { Text("YOLOv11s v30 🧪⚡ (test vitesse)") }, onClick = { modele = ModelePhoto.YOLO11_SMALL_V30; modeleExpanded = false })
                         }
                     }
                     // 18/10/2026 : Retour affiché ici (après Modèle) pendant la correction — il
@@ -1549,6 +1556,11 @@ fun AffichageMainsBatchScreen(
                                 captureManuelle = etape != EtapeBatch.CAPTURE
                                 joueurCourant = idx; joueurActif = idx
                                 selectedCardIdx = -1; kbValue = ""; kbSuit = ""
+                                // 05/12/2026 (demande de Marco) : invalider cette main TOUT DE SUITE
+                                // (avant même que la nouvelle photo soit prise) si on reprend une main
+                                // déjà analysée - sinon "Enregistrer la donne" restait affiché avec les
+                                // anciennes cartes pendant toute la prise/analyse de la nouvelle photo.
+                                if (captureManuelle) { analyseTerminee[idx] = false; cartesCodes[idx].clear(); confidences[idx].clear() }
                                 lancerCamera()
                             },
                             modifier = Modifier.weight(1f),
@@ -1917,7 +1929,7 @@ private fun PhotoSaisieContent(
     val scope   = rememberCoroutineScope()
     val joueurs = listOf("Nord","Est","Sud","Ouest")
 
-    var modele             by remember { mutableStateOf(ModelePhoto.YOLO11_V30) }
+    var modele             by remember { mutableStateOf(ModelePhoto.YOLO11_NANO_V30) }
     var modeleMenuExpanded by remember { mutableStateOf(false) }
     val rotation90         = true
     val rotation90CW       = false
@@ -1930,15 +1942,17 @@ private fun PhotoSaisieContent(
     var alerteChangementJoueur  by remember { mutableStateOf<Pair<String, Int>?>(null) }
     var forceNewCode            by remember { mutableStateOf<String?>(null) }
     var forceAvertissement      by remember { mutableStateOf("") }
-    var yolo11                  by remember { mutableStateOf<Yolo11Detector?>(null) }
-    // 26/11/2026 (demande de Marco) : instance mise en cache séparée pour le modèle de test v30 -
-    // ne doit jamais partager `yolo11` (v29), sinon changer de modèle en cours de saisie
-    // réutiliserait par erreur l'instance du mauvais modèle.
-    var yolo11V30                by remember { mutableStateOf<Yolo11Detector?>(null) }
+    var yolo11SmallV30          by remember { mutableStateOf<Yolo11Detector?>(null) }
+    var yolo11NanoV30           by remember { mutableStateOf<Yolo11Detector?>(null) }
     var yolo11Erreur            by remember { mutableStateOf(false) }
     // 04/12/2026 (demande de Marco) : calibration automatique de la rotation caméra par
     // installation en échec (2 essais) - voir rotationCalibrationEstMauvaise().
     var erreurRotation          by remember { mutableStateOf<String?>(null) }
+    // 05/12/2026 (demande de Marco) : alerte si beaucoup de cartes d'une main ont été assignées
+    // par pure déduction (confiance 0%, jamais détectées même faiblement) - la main a l'air
+    // complète à l'écran mais rien n'a réellement été vu pour ces cartes, souvent un problème
+    // d'éclairage (cartes qui brillent) - voir ResolutionCroisee.deductionsParMain.
+    var alerteEclairage         by remember { mutableStateOf<String?>(null) }
     var joueurAutoRempliIdx     by remember { mutableStateOf<Int?>(null) }
     var codesAutoRempli         by remember { mutableStateOf<List<String>?>(null) }
     var erreursParMain          by remember { mutableStateOf<Map<Int, List<String>>>(emptyMap()) }
@@ -2174,50 +2188,67 @@ private fun PhotoSaisieContent(
         tempsDebut = System.currentTimeMillis()
         selectedCardIdx = -1; kbValue = ""; kbSuit = ""
         scope.launch {
+            val tDebut = System.currentTimeMillis()
             val (codes, conf) = withContext(Dispatchers.IO) {
                 // 04/12/2026 (demande de Marco) : calibration de la rotation caméra par
                 // installation - voir commentaire de loadBitmapExif(). Isolé ici en fonction
                 // locale pour pouvoir tenter 2 rotations différentes lors du 1er réglage.
+                // 04/12/2026 (demande de Marco) : chronos détaillés par phase (tag "BridgeChrono"),
+                // même principe que lancerAnalyse() de l'écran batch - cet écran (tournoi en
+                // direct, 1 photo à la fois) n'avait encore aucune mesure.
                 fun detecterAvecRotation(rotationDegrees: Int): Pair<List<String>, Map<String, Float>> {
                     val bmp = loadBitmapExif(file, rotationDegrees) ?: return List(13) { "?" } to emptyMap()
-                    return when (modele) {
-                        ModelePhoto.YOLO11   -> {
-                            // 21/11/2026 : modèle PAR DÉFAUT - YOLOv11 MEDIUM entraîné sur v29 (640x480),
-                            // promu après confirmation de Marco en session (remplace v21).
-                            // 22/11/2026 : seul modèle local restant - v21/small/v11/v12 retirés
-                            // (constantes ET fichiers .onnx) pour réduire la taille de l'APK distribué.
-                            val det = yolo11 ?: try {
-                                Yolo11Detector(context, Yolo11Detector.MODEL_FILE_MEDIUM_V29, inputHeight = 480).also { yolo11 = it; yolo11Erreur = false }
+                    val tPhoto = System.currentTimeMillis()
+                    Log.d("BridgeChrono", "Main $idx [$modele] chargement photo (${bmp.width}x${bmp.height}, rotation=$rotationDegrees°) : ${tPhoto - tDebut}ms")
+                    val resultat = when (modele) {
+                        ModelePhoto.YOLO11_SMALL_V30 -> {
+                            // 05/12/2026 (demande de Marco) : modèle de test YOLOv11 SMALL entraîné sur
+                            // le même dataset v30 que MEDIUM_V30 (pas la rotation 90° de v31/v35,
+                            // abandonnée le 29/11) - voir MODEL_FILE_SMALL_V30 pour le contexte complet.
+                            val tAvantDet = System.currentTimeMillis()
+                            val det = yolo11SmallV30 ?: try {
+                                Yolo11Detector(context, Yolo11Detector.MODEL_FILE_SMALL_V30, inputHeight = 480).also { yolo11SmallV30 = it; yolo11Erreur = false }
                             } catch (e: Exception) { yolo11Erreur = true; null }
+                            val tApresCreation = System.currentTimeMillis()
+                            Log.d("BridgeChrono", "Main $idx [YOLO11_SMALL_V30] récupération détecteur (création si 1ère main) : ${tApresCreation - tAvantDet}ms")
                             if (det == null) List(13) { "?" } to emptyMap() else {
-                                // 19/11/2026 : capture aussi les box complètes pour l'aperçu visuel.
-                                // 20/11/2026 : une entrée par main (idx), pas une seule variable globale.
-                                // 21/11/2026 (demande de Marco) : `cartesCodes` vient maintenant des
-                                // occurrences (resoudreUneMain), plus de `analyserYolo11()`/`gapFill()`
-                                // pour ces 2 modèles - résolution rapide 1 seule main ici, remplacée par
-                                // la résolution croisée des 4 mains juste en dessous dès qu'elles sont prêtes.
-                                boxesParMain[idx] = try { det.detectBoxes(bmp) } catch (_: Exception) { emptyList() }
+                                val (boxes, candidats) = try { det.detectBoxesEtCandidats(bmp) } catch (_: Exception) { emptyList<Yolo11Detector.CardBox>() to emptyList() }
+                                boxesParMain[idx] = boxes
+                                val tApresInference = System.currentTimeMillis()
+                                Log.d("BridgeChrono", "Main $idx [YOLO11_SMALL_V30] inférence (detectBoxesEtCandidats, 1 seul passage) : ${tApresInference - tApresCreation}ms")
                                 bitmapsParMain[idx] = bmp
-                                val occ = logTouteDetectionsBrutes(det, bmp, idx)
+                                val occ = logEtRegrouperCandidats(candidats, idx)
                                 occurrencesParMain[idx] = occ
-                                resoudreUneMain(occ)
+                                val resultatMain = resoudreUneMain(occ)
+                                Log.d("BridgeChrono", "Main $idx [YOLO11_SMALL_V30] résolution main (resoudreUneMain) : ${System.currentTimeMillis() - tApresInference}ms")
+                                resultatMain
                             }
                         }
-                        ModelePhoto.YOLO11_V30 -> {
-                            // 26/11/2026 (demande de Marco) : modèle de test entraîné sur le dataset v30,
-                            // instance mise en cache séparément (yolo11V30) - voir commentaire plus haut.
-                            val det = yolo11V30 ?: try {
-                                Yolo11Detector(context, Yolo11Detector.MODEL_FILE_MEDIUM_V30, inputHeight = 480).also { yolo11V30 = it; yolo11Erreur = false }
+                        ModelePhoto.YOLO11_NANO_V30 -> {
+                            // 05/12/2026 (demande de Marco) : modèle de test YOLOv11 NANO entraîné sur
+                            // le même dataset v30 que MEDIUM_V30/SMALL_V30 - voir MODEL_FILE_NANO_V30.
+                            val tAvantDet = System.currentTimeMillis()
+                            val det = yolo11NanoV30 ?: try {
+                                Yolo11Detector(context, Yolo11Detector.MODEL_FILE_NANO_V30, inputHeight = 480).also { yolo11NanoV30 = it; yolo11Erreur = false }
                             } catch (e: Exception) { yolo11Erreur = true; null }
+                            val tApresCreation = System.currentTimeMillis()
+                            Log.d("BridgeChrono", "Main $idx [YOLO11_NANO_V30] récupération détecteur (création si 1ère main) : ${tApresCreation - tAvantDet}ms")
                             if (det == null) List(13) { "?" } to emptyMap() else {
-                                boxesParMain[idx] = try { det.detectBoxes(bmp) } catch (_: Exception) { emptyList() }
+                                val (boxes, candidats) = try { det.detectBoxesEtCandidats(bmp) } catch (_: Exception) { emptyList<Yolo11Detector.CardBox>() to emptyList() }
+                                boxesParMain[idx] = boxes
+                                val tApresInference = System.currentTimeMillis()
+                                Log.d("BridgeChrono", "Main $idx [YOLO11_NANO_V30] inférence (detectBoxesEtCandidats, 1 seul passage) : ${tApresInference - tApresCreation}ms")
                                 bitmapsParMain[idx] = bmp
-                                val occ = logTouteDetectionsBrutes(det, bmp, idx)
+                                val occ = logEtRegrouperCandidats(candidats, idx)
                                 occurrencesParMain[idx] = occ
-                                resoudreUneMain(occ)
+                                val resultatMain = resoudreUneMain(occ)
+                                Log.d("BridgeChrono", "Main $idx [YOLO11_NANO_V30] résolution main (resoudreUneMain) : ${System.currentTimeMillis() - tApresInference}ms")
+                                resultatMain
                             }
                         }
                     }
+                    Log.d("BridgeChrono", "Main $idx [$modele] analyse complète (hors chargement photo) : ${System.currentTimeMillis() - tPhoto}ms")
+                    return resultat
                 }
 
                 val rotationCalibree = rotationCalibreeOuNull(context)
@@ -2253,14 +2284,24 @@ private fun PhotoSaisieContent(
             // le détail. Tant que les 4 mains ne sont pas prêtes, chaque main garde sa résolution
             // rapide individuelle (resoudreUneMain) assignée juste au-dessus.
             if (occurrencesParMain.none { it.isEmpty() }) {
+                val tAvantResolutionCroisee = System.currentTimeMillis()
                 val resolution = logAnalyseOccurrencesGlobales(occurrencesParMain)
+                Log.d("BridgeChrono", "Main $idx [$modele] résolution croisée des 4 mains : ${System.currentTimeMillis() - tAvantResolutionCroisee}ms")
                 for (i in 0..3) {
                     cartesCodes[i].clear(); cartesCodes[i].addAll(resolution.cartesParMain[i])
                     confidences[i].clear(); confidences[i].putAll(resolution.confidencesParMain[i])
                 }
+                // 05/12/2026 (demande de Marco) : main "complète" à l'écran mais avec beaucoup de
+                // cartes jamais réellement détectées (assignées par pure déduction) - souvent un
+                // problème d'éclairage (cartes qui brillent). Seuil de 3 confirmé par Marco.
+                val mainASurveiller = resolution.deductionsParMain.indexOfFirst { it >= 3 }
+                if (mainASurveiller >= 0) {
+                    alerteEclairage = "Vérifiez la main ${joueurs[mainASurveiller]} : ${resolution.deductionsParMain[mainASurveiller]} carte(s) n'ont pas été détectées du tout (déduites par élimination), souvent un problème d'éclairage (cartes qui brillent). Reprenez la photo si possible."
+                }
             }
             autocalcules = autocalcules - idx
             if (tempsDebut > 0L) dureeMsAnalyse = System.currentTimeMillis() - tempsDebut
+            Log.d("BridgeChrono", "Main $idx [$modele] TOTAL (photo → résultat affiché) : ${System.currentTimeMillis() - tDebut}ms")
             isAnalyzing = false
             val tousPresents = (0..3).flatMap { cartesCodes[it].filter { c -> c != "?" && c.length >= 2 } }.toSet()
             val restants = JeuDeCartes.toutesLesCartes.map { it.code }.filter { it !in tousPresents }
@@ -2361,6 +2402,15 @@ private fun PhotoSaisieContent(
             title = { Text("Erreur") },
             text  = { Text(erreurRotation!!) },
             confirmButton = { TextButton(onClick = { erreurRotation = null }) { Text("OK") } }
+        )
+    }
+
+    if (alerteEclairage != null) {
+        AlertDialog(
+            onDismissRequest = { alerteEclairage = null },
+            title = { Text("⚠ Vérification recommandée") },
+            text  = { Text(alerteEclairage!!) },
+            confirmButton = { TextButton(onClick = { alerteEclairage = null }) { Text("OK") } }
         )
     }
 
@@ -2546,11 +2596,12 @@ private fun PhotoSaisieContent(
                             border = BorderStroke(1.dp, Color.White),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                         ) { Text(when (modele) {
-                                ModelePhoto.YOLO11 -> "YOLOv11m v29 🧪⚡"; else -> "YOLOv11m v30 ⚡"
+                                ModelePhoto.YOLO11_SMALL_V30 -> "YOLOv11s v30 🧪⚡"
+                                else -> "YOLOv11n v30 ⚡"
                             }, fontSize = 12.sp) }
                         DropdownMenu(expanded = modeleMenuExpanded, onDismissRequest = { modeleMenuExpanded = false }) {
-                            DropdownMenuItem(text = { Text("YOLOv11m v30 ⚡ (par défaut)") }, onClick = { modele = ModelePhoto.YOLO11_V30; modeleMenuExpanded = false })
-                            DropdownMenuItem(text = { Text("YOLOv11m v29 🧪⚡ (test local)") }, onClick = { modele = ModelePhoto.YOLO11; modeleMenuExpanded = false })
+                            DropdownMenuItem(text = { Text("YOLOv11n v30 ⚡ (par défaut)") }, onClick = { modele = ModelePhoto.YOLO11_NANO_V30; modeleMenuExpanded = false })
+                            DropdownMenuItem(text = { Text("YOLOv11s v30 🧪⚡ (test vitesse)") }, onClick = { modele = ModelePhoto.YOLO11_SMALL_V30; modeleMenuExpanded = false })
                         }
                     }
                     if (yolo11Erreur) Text("  ⚠ modèle manquant", color = Color(0xFFFF8F00), fontSize = 11.sp)
@@ -2578,6 +2629,11 @@ private fun PhotoSaisieContent(
                         Button(
                             onClick = {
                                 joueurActif = idx; selectedCardIdx = -1; kbValue = ""; kbSuit = ""
+                                // 05/12/2026 (demande de Marco) : si cette main était déjà complète
+                                // (on relance une photo pour la refaire), l'invalider TOUT DE SUITE -
+                                // sinon "Enregistrer la donne" restait affiché/cliquable avec les
+                                // anciennes cartes pendant toute la prise/analyse de la nouvelle photo.
+                                if (mainComplete(idx)) { cartesCodes[idx].clear(); confidences[idx].clear() }
                                 lancerCamera()
                             },
                             modifier = Modifier.weight(1f),

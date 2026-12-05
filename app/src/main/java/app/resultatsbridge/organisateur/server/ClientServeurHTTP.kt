@@ -630,6 +630,55 @@ class ClientServeurHTTP(port: Int = 8080, private val context: Context) : NanoHT
                 return newFixedLengthResponse(Response.Status.OK, "application/json", jsonResp.toString())
             }
 
+            // 29/10/2026 (demande de Marco) : classement intermédiaire après un
+            // ou plusieurs mouvements déjà joués (tournoi par4equ2t21d, 3
+            // paquets de 7 donnes). Fonctionne même si le tournoi n'est pas
+            // terminé — contrairement à /getResultatsTournoi, aucune écriture
+            // en base (lecture seule).
+            uri.startsWith("/getClassementProvisoire") -> {
+                val params = session.parameters
+                val idTournoi = params["idTournoi"]?.firstOrNull()?.toIntOrNull()
+                val mvntNumero = params["mvntNumero"]?.firstOrNull()?.toIntOrNull()
+
+                Log.i("ClientServeurHTTP", "📥 /getClassementProvisoire idTournoi=$idTournoi mvntNumero=$mvntNumero")
+
+                if (idTournoi == null || idTournoi <= 0 || mvntNumero == null || mvntNumero <= 0) {
+                    val jsonErr = JSONObject().apply {
+                        put("etat", "ERREUR_PARAM")
+                        put("message", "idTournoi ou mvntNumero manquant ou invalide")
+                    }
+                    return newFixedLengthResponse(
+                        Response.Status.BAD_REQUEST,
+                        "application/json",
+                        jsonErr.toString()
+                    )
+                }
+
+                val classementProvisoire = DatabaseManager.calculerClassementProvisoirePar4Equ2T21D(context, idTournoi, mvntNumero)
+
+                if (classementProvisoire.isEmpty()) {
+                    val json = JSONObject().apply { put("etat", "AUCUN_RESULTAT") }
+                    return newFixedLengthResponse(Response.Status.OK, "application/json", json.toString())
+                }
+
+                val classementArray = JSONArray()
+                for (c in classementProvisoire) {
+                    classementArray.put(
+                        JSONObject().apply {
+                            put("numeroEquipe", c.numeroEquipe)
+                            put("totalPts", c.totalPtsEbl)
+                            put("rang", c.rang)
+                        }
+                    )
+                }
+
+                val jsonResp = JSONObject().apply {
+                    put("etat", "RESULTATS")
+                    put("classement", classementArray)
+                }
+                return newFixedLengthResponse(Response.Status.OK, "application/json", jsonResp.toString())
+            }
+
             uri.startsWith("/getDetailsDonnes") -> {
                 val params = session.parameters
                 val idTournoi = params["idTournoi"]?.firstOrNull()?.toIntOrNull()

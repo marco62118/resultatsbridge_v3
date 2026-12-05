@@ -770,12 +770,6 @@ object DatabaseManager {
         val db = DatabaseHelper.getDatabase(context)
         return try {
             db.beginTransaction()
-            // Fusion, pas remplacement total : l'ancienne version videait TOUTE la table
-            // avant de la remplir depuis le site, ce qui effacait au passage les joueurs
-            // ajoutes localement a la volee (touristes). Desormais on met seulement a
-            // jour/ajoute les joueurs du site (ID positifs) - les joueurs locaux (ID
-            // negatifs, voir ajouterNouveauJoueur) ne sont jamais references ici, donc
-            // jamais touches ni perdus.
             val stmt = db.compileStatement("INSERT OR REPLACE INTO joueurs (ID, nom, prenom) VALUES (?, ?, ?)")
             for (j in joueurs) {
                 stmt.bindLong(1, j.idJoueur.toLong())
@@ -783,8 +777,17 @@ object DatabaseManager {
                 stmt.bindString(3, j.prenom)
                 stmt.executeInsert()
             }
+            // 20/10/2026 : le site est desormais la reference pour TOUS les joueurs, y
+            // compris les "touristes" ajoutes localement (ID negatif) - demande explicite
+            // de Marco pour purger les noms inventes en test. Un import efface donc
+            // integralement tout joueur absent de la liste du site, quel que soit son ID,
+            // sans exception - Marco a confirme ne pas avoir besoin de preserver un vieux
+            // classement local pour un joueur qui n'est plus sur le site.
+            val idsSite = joueurs.map { it.idJoueur.toString() }
+            val placeholders = if (idsSite.isNotEmpty()) idsSite.joinToString(",") { "?" } else "NULL"
+            val nbSupprimes = db.delete("joueurs", "ID NOT IN ($placeholders)", idsSite.toTypedArray())
             db.setTransactionSuccessful()
-            Log.i("DatabaseManager", "✅ ${joueurs.size} joueurs importés en local (fusion, joueurs locaux conservés)")
+            Log.i("DatabaseManager", "✅ ${joueurs.size} joueurs importés en local (fusion), $nbSupprimes retiré(s) (plus sur le site)")
             joueurs.size
         } catch (e: Exception) {
             Log.e("DatabaseManager", "❌ importerJoueursLocaux : ${e.message}")
@@ -1359,6 +1362,53 @@ object DatabaseManager {
 
         } catch (e: Exception) {
             Log.e("DatabaseManager", "❌ Erreur finaliserClassementPar4Equ2T21D : ${e.message}", e)
+        } finally {
+            DatabaseHelper.closeDatabase()
+        }
+    }
+
+    // =========================================================================
+    // calculerClassementProvisoirePar4Equ2T21D
+    // =========================================================================
+    // 29/10/2026 (demande de Marco) : classement du mouvement mvntNumero PRIS
+    // ISOLÉMENT (pas cumulé avec les mouvements précédents) — chaque mouvement
+    // n'oppose que 2 groupes de 2 équipes, donc les 2 équipes d'un même groupe
+    // auront toujours les mêmes points dans ce classement-là (confirmé par
+    // Marco : on garde l'affichage à 4 lignes/4 équipes, par paires à égalité).
+    // Lecture seule : ne touche à aucune donnée, ne modifie pas le classement
+    // final stocké dans "equipes".
+    // =========================================================================
+    fun calculerClassementProvisoirePar4Equ2T21D(context: Context, idTournoi: Int, mvntNumero: Int): List<ClassementManager4Equ2T21D.ClassementEquipe> {
+        val db = DatabaseHelper.getDatabase(context)
+        return try {
+            val premiereDonne = (mvntNumero - 1) * 7 + 1
+            val derniereDonne = mvntNumero * 7
+            val resultats = mutableListOf<ClassementManager4Equ2T21D.ResultatLigne>()
+            db.rawQuery(
+                """SELECT numero_donne, numero_table, equipeNS, equipeEO, pointsNS, pointsEO
+                   FROM resultats
+                   WHERE id_tournoi = ? AND numero_donne >= ? AND numero_donne <= ?
+                   ORDER BY numero_donne ASC, numero_table ASC""",
+                arrayOf(idTournoi.toString(), premiereDonne.toString(), derniereDonne.toString())
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    resultats.add(
+                        ClassementManager4Equ2T21D.ResultatLigne(
+                            numeroDonne = cursor.getInt(0),
+                            numeroTable = cursor.getInt(1),
+                            equipeNS    = cursor.getInt(2),
+                            equipeEO    = cursor.getInt(3),
+                            pointsNS    = if (cursor.isNull(4)) null else cursor.getInt(4),
+                            pointsEO    = if (cursor.isNull(5)) null else cursor.getInt(5)
+                        )
+                    )
+                }
+            }
+            Log.i("DatabaseManager", "📋 ${resultats.size} lignes lues pour classement provisoire (mvnt $mvntNumero seul, donnes $premiereDonne-$derniereDonne)")
+            ClassementManager4Equ2T21D.calculerClassement(resultats).classement
+        } catch (e: Exception) {
+            Log.e("DatabaseManager", "❌ Erreur calculerClassementProvisoirePar4Equ2T21D : ${e.message}", e)
+            emptyList()
         } finally {
             DatabaseHelper.closeDatabase()
         }

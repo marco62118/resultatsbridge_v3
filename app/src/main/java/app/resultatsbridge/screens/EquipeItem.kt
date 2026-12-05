@@ -41,13 +41,20 @@ fun EquipeItem(
     onDescendre: (() -> Unit)? = null,
     afficherFleches: Boolean = false
 ) {
+    // 26/08/2026 : flèches remontées SUR LA MÊME LIGNE que "Équipe n°X" et la poubelle
+    // (avant : colonne séparée à gauche, empilée sur 2 lignes) - espaces encore réduits -
+    // demande explicite de Marco, la mise en page du 25/08 ne correspondait pas à ce qui
+    // avait été demandé.
     Card(
-        modifier  = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        modifier  = Modifier.fillMaxWidth().padding(vertical = 3.dp),
         elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (afficherFleches) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)) {
+            Row(
+                modifier          = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (afficherFleches) {
                     IconButton(
                         onClick  = { onMonter?.invoke() },
                         enabled  = onMonter != null,
@@ -63,52 +70,46 @@ fun EquipeItem(
                         Icon(Icons.Filled.ArrowDownward, contentDescription = "Descendre l'équipe", modifier = Modifier.size(18.dp))
                     }
                 }
+                Text(text = "Équipe n°${equipe.equipeNumero}")
+                // Affichage NS/EO + table uniquement si Mitchell
+                if (orientationMitchell != null && tableMitchell != null) {
+                    val couleur = if (orientationMitchell == "NS")
+                        Color(0xFF1565C0)  // bleu pour NS
+                    else
+                        Color(0xFFB71C1C)  // rouge pour EO
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text       = "$orientationMitchell — Table $tableMitchell",
+                        fontWeight = FontWeight.Bold,
+                        color      = couleur
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                if (onSupprimer != null) {
+                    IconButton(onClick = onSupprimer, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Filled.Delete, contentDescription = "Supprimer l'équipe", modifier = Modifier.size(18.dp))
+                    }
+                }
             }
-            Column(modifier = Modifier.padding(12.dp).weight(1f)) {
-                Row(
-                    modifier              = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment     = Alignment.CenterVertically
-                ) {
-                    Text(text = "Équipe n°${equipe.equipeNumero}")
-                    // Affichage NS/EO + table uniquement si Mitchell
-                    if (orientationMitchell != null && tableMitchell != null) {
-                        val couleur = if (orientationMitchell == "NS")
-                            Color(0xFF1565C0)  // bleu pour NS
-                        else
-                            Color(0xFFB71C1C)  // rouge pour EO
-                        Text(
-                            text       = "$orientationMitchell — Table $tableMitchell",
-                            fontWeight = FontWeight.Bold,
-                            color      = couleur
-                        )
-                    }
-                    if (onSupprimer != null) {
-                        IconButton(onClick = onSupprimer) {
-                            Icon(Icons.Filled.Delete, contentDescription = "Supprimer l'équipe")
-                        }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text     = "${equipe.joueur1.nom} ${equipe.joueur1.prenom}",
+                    modifier = Modifier.weight(1f)
+                )
+                if (onRemplacerJoueur != null) {
+                    IconButton(onClick = { onRemplacerJoueur(1) }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Filled.Edit, contentDescription = "Remplacer ce joueur", modifier = Modifier.size(18.dp))
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text     = "${equipe.joueur1.nom} ${equipe.joueur1.prenom}",
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (onRemplacerJoueur != null) {
-                        IconButton(onClick = { onRemplacerJoueur(1) }) {
-                            Icon(Icons.Filled.Edit, contentDescription = "Remplacer ce joueur")
-                        }
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text     = "${equipe.joueur2.nom} ${equipe.joueur2.prenom}",
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (onRemplacerJoueur != null) {
-                        IconButton(onClick = { onRemplacerJoueur(2) }) {
-                            Icon(Icons.Filled.Edit, contentDescription = "Remplacer ce joueur")
-                        }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text     = "${equipe.joueur2.nom} ${equipe.joueur2.prenom}",
+                    modifier = Modifier.weight(1f)
+                )
+                if (onRemplacerJoueur != null) {
+                    IconButton(onClick = { onRemplacerJoueur(2) }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Filled.Edit, contentDescription = "Remplacer ce joueur", modifier = Modifier.size(18.dp))
                     }
                 }
             }

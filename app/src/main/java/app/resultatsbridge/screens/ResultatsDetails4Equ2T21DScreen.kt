@@ -5,13 +5,9 @@ import android.app.Activity
 import android.content.pm.ActivityInfo
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -23,6 +19,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.TextStyle
+import app.resultatsbridge.common.ui.components.BoutonRetour
 import app.resultatsbridge.common.model.ClassementManager4Equ2T21D
 import app.resultatsbridge.common.model.DonneResultatDetail
 import app.resultatsbridge.common.model.Carte
@@ -156,11 +153,12 @@ fun ResultatsDetails4Equ2T21DScreen(
             // ── Bandeau titre ─────────────────────────────────────────────────
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Box(Modifier.size(40.dp).background(Color.Red, CircleShape).clickable { onBack() }, contentAlignment = Alignment.Center) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = Color.White, modifier = Modifier.size(22.dp))
-                }
+                // 26/10/2026 : bouton Retour remis — même bug que VERIFICATION_MAINS
+                // (pas de vrai back-stack), demande de Marco.
+                BoutonRetour(onClick = onBack, size = 40.dp)
                 Column {
                     Text("Tournoi N° $idTournoi du $dateTournoi",
                         style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)

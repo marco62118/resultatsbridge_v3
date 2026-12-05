@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -42,6 +43,7 @@ import app.resultatsbridge.client.ClientActivity
 import app.resultatsbridge.client.ClientNetworkUtils
 import app.resultatsbridge.common.URL_SERVEUR_ONLINE
 import app.resultatsbridge.common.model.ErreurLogItem
+import app.resultatsbridge.common.model.DonneAvantTournoi
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.Color
@@ -209,6 +211,38 @@ class OrganisateurActivity : BaseActivity() {
                     }
                     // ── Toggle visibilité mot de passe connexion ──
                     var mdpVisible by remember { mutableStateOf(false) }
+
+                    // 26/08/2026 : "donnes préparées" affichées sur le tableau de bord, à côté du
+                    // bouton "Préparer les donnes avant tournoi" — pour pouvoir les supprimer sans
+                    // devoir entrer dans "Créer un nouveau tournoi" (demande de Marco). Chargées au
+                    // démarrage, une liste locale et une liste online (indépendantes).
+                    var donnesPrepareesLocal by remember { mutableStateOf<List<DonneAvantTournoi>>(emptyList()) }
+                    var donnesPrepareesOnline by remember { mutableStateOf<List<DonneAvantTournoi>>(emptyList()) }
+                    LaunchedEffect("donnes_local") {
+                        donnesPrepareesLocal = withContext(Dispatchers.IO) {
+                            DatabaseManager.getMainsAvantTournoi(this@OrganisateurActivity)
+                        }
+                    }
+                    LaunchedEffect("donnes_online") {
+                        donnesPrepareesOnline = withContext(Dispatchers.IO) {
+                            ClientNetworkUtils.getMainsAvantTournoi()
+                        }
+                    }
+                    // Relit la liste au retour de l'écran de saisie (ajout/suppression de donnes).
+                    val donneesLocalLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+                        scope.launch {
+                            donnesPrepareesLocal = withContext(Dispatchers.IO) {
+                                DatabaseManager.getMainsAvantTournoi(this@OrganisateurActivity)
+                            }
+                        }
+                    }
+                    val donneesOnlineLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+                        scope.launch {
+                            donnesPrepareesOnline = withContext(Dispatchers.IO) {
+                                ClientNetworkUtils.getMainsAvantTournoi()
+                            }
+                        }
+                    }
                     var nomAssociation by remember { mutableStateOf("") }
                     var messageErreur by remember { mutableStateOf<String?>(null) }
                     var chargement by remember { mutableStateOf(false) }
@@ -604,6 +638,59 @@ class OrganisateurActivity : BaseActivity() {
                             }
                             Spacer(Modifier.height(16.dp))
 
+                            // 25/08/2026 : "Préparer les donnes avant tournoi" remonté sur le
+                            // tableau de bord, AVANT "Créer un nouveau tournoi" - demande de
+                            // Marco, pour pouvoir saisir les donnes sans attendre d'être rendu
+                            // à l'étape de constitution des équipes. Fonctionne indépendamment
+                            // du serveur (lecture/écriture locale directe), donc utilisable même
+                            // avant que le serveur ne soit démarré.
+                            OutlinedButton(
+                                onClick = {
+                                    val intent = Intent(this@OrganisateurActivity, SaisieDonnesAvantTournoiActivity::class.java).apply {
+                                        putExtra("ip_serveur", ipServeurState.value)
+                                        putExtra("mode_online", false)
+                                    }
+                                    donneesLocalLauncher.launch(intent)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 5.dp)
+                            ) { Text("📷 Préparer les donnes avant tournoi", fontSize = 17.sp) }
+
+                            // 26/08/2026 : pavé "donnes préparées" avec suppression, à côté du bouton.
+                            if (donnesPrepareesLocal.isNotEmpty()) {
+                                Spacer(Modifier.height(8.dp))
+                                Card(
+                                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3E0)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp)) {
+                                        Text(
+                                            "⚠️ ${donnesPrepareesLocal.size} donne(s) préparée(s)",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = Color(0xFFE65100)
+                                        )
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            donnesPrepareesLocal.map { it.numeroDonne }.sorted().joinToString("  ") { "N°$it" },
+                                            style = MaterialTheme.typography.bodyMedium
+                                        )
+                                        Spacer(Modifier.height(8.dp))
+                                        TextButton(
+                                            onClick = {
+                                                scope.launch {
+                                                    val ok = withContext(Dispatchers.IO) {
+                                                        DatabaseManager.supprimerMainsAvantTournoi(this@OrganisateurActivity)
+                                                    }
+                                                    if (ok) donnesPrepareesLocal = emptyList()
+                                                }
+                                            },
+                                            colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFB71C1C))
+                                        ) { Text("🗑 Supprimer les donnes préparées") }
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+
                             Button(
                                 onClick = {
                                     val ip = ServerManager.startServer(this@OrganisateurActivity)
@@ -995,6 +1082,53 @@ class OrganisateurActivity : BaseActivity() {
                                 }
 
                                 if (!tournoiOuvertState.value) {
+                                    // 25/08/2026 : voir le commentaire équivalent sur le bouton local.
+                                    OutlinedButton(
+                                        onClick = {
+                                            val intent = Intent(this@OrganisateurActivity, SaisieDonnesAvantTournoiActivity::class.java).apply {
+                                                putExtra("ip_serveur", URL_SERVEUR_ONLINE)
+                                                putExtra("mode_online", true)
+                                            }
+                                            donneesOnlineLauncher.launch(intent)
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 5.dp)
+                                    ) { Text("📷 Préparer les donnes avant tournoi", fontSize = 17.sp) }
+
+                                    if (donnesPrepareesOnline.isNotEmpty()) {
+                                        Spacer(Modifier.height(8.dp))
+                                        Card(
+                                            colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3E0)),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(modifier = Modifier.padding(12.dp)) {
+                                                Text(
+                                                    "⚠️ ${donnesPrepareesOnline.size} donne(s) préparée(s)",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = Color(0xFFE65100)
+                                                )
+                                                Spacer(Modifier.height(4.dp))
+                                                Text(
+                                                    donnesPrepareesOnline.map { it.numeroDonne }.sorted().joinToString("  ") { "N°$it" },
+                                                    style = MaterialTheme.typography.bodyMedium
+                                                )
+                                                Spacer(Modifier.height(8.dp))
+                                                TextButton(
+                                                    onClick = {
+                                                        scope.launch {
+                                                            val ok = withContext(Dispatchers.IO) {
+                                                                ClientNetworkUtils.supprimerMainsAvantTournoi()
+                                                            }
+                                                            if (ok) donnesPrepareesOnline = emptyList()
+                                                        }
+                                                    },
+                                                    colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFB71C1C))
+                                                ) { Text("🗑 Supprimer les donnes préparées") }
+                                            }
+                                        }
+                                    }
+                                    Spacer(Modifier.height(8.dp))
+
                                     Button(
                                         onClick = {
                                             // Étape 1 (05/08/2026) : voir le commentaire équivalent

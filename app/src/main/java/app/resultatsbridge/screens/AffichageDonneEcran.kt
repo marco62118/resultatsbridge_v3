@@ -8,17 +8,12 @@ import android.util.Log
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -30,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.layout
+import app.resultatsbridge.common.ui.components.BoutonRetour
 import app.resultatsbridge.common.ui.components.CarteUnifiee
 import app.resultatsbridge.common.ui.components.TextSuites
 import androidx.compose.ui.platform.LocalContext
@@ -145,27 +141,19 @@ fun AffichageDonneEcrant(
                                 if (parTexte.isNotEmpty()) {
                                     AfficherPar(parTexte)
                                 }
+                                // 26/10/2026 : bouton Retour remis — même bug que
+                                // VERIFICATION_MAINS (pas de vrai back-stack), demande de Marco.
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                    modifier = Modifier.clickable { onBack() }.padding(vertical = 4.dp)
+                                    modifier = Modifier.padding(vertical = 4.dp)
                                 ) {
-                                    Box(Modifier.size(38.dp).background(Color.Red, CircleShape), contentAlignment = Alignment.Center) {
-                                        Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = Color.White, modifier = Modifier.size(22.dp))
-                                    }
-                                    Row {
-                                        Text(
-                                            "Retour",
-                                            color = Color.Red,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Text(
-                                            " au Tournoi $idTournoi  —  $dateTournoi",
-                                            color = Color.White,
-                                            fontSize = 12.sp,
-                                            textAlign = TextAlign.Center
-                                        )
-                                    }
+                                    BoutonRetour(onClick = onBack, size = 38.dp)
+                                    Text(
+                                        "Tournoi $idTournoi  —  $dateTournoi",
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        textAlign = TextAlign.Center
+                                    )
                                 }
                             }
                         }
@@ -255,7 +243,9 @@ private fun AfficherPar(parTexte: String) {
 
 // Échange les dimensions layout (width↔height) puis applique la rotation visuelle.
 // Le parent voit cardH×cardW en layout ; la carte s'affiche tournée à 90°.
-private fun Modifier.rotateWithLayout(degrees: Float): Modifier =
+// 25/10/2026 : plus "private" — réutilisé par VerificationDonneEcran.kt (même technique
+// demandée par Marco pour l'écran de vérification du résultat).
+fun Modifier.rotateWithLayout(degrees: Float): Modifier =
     this
         .layout { measurable, constraints ->
             val placeable = measurable.measure(constraints)
@@ -311,15 +301,22 @@ private val ORDRE_COULEUR = mapOf("P" to 0, "C" to 1, "T" to 2, "K" to 3)
 private val ORDRE_VALEUR  = mapOf("A" to 0, "R" to 1, "D" to 2, "V" to 3, "10" to 4,
     "9" to 5, "8" to 6, "7" to 7, "6" to 8, "5" to 9, "4" to 10, "3" to 11, "2" to 12)
 
-private fun trierCartes(cartes: List<Carte>): List<Carte> =
+// 25/10/2026 : plus "private" — réutilisée par VerificationDonneEcran.kt pour trier
+// Ouest/Est comme Nord/Sud (même ordre P, C, T, K).
+fun trierCartes(cartes: List<Carte>): List<Carte> =
     cartes.sortedWith(compareBy({ ORDRE_COULEUR[it.couleur] ?: 99 }, { ORDRE_VALEUR[it.valeur] ?: 99 }))
+
+// 25/10/2026 : hauteur des cartes augmentée (1.6 → 2.2, demande de Marco, écran
+// VerificationDonneEcran) — RATIO_HAUTEUR_CARTE partagé avec Ouest/Est pour garder les 4
+// mains à la même taille de carte.
+const val RATIO_HAUTEUR_CARTE = 2.2f
 
 @Composable
 fun MainHorizontaleAdaptative(cartes: List<Carte>) {
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val largeurCarte = maxWidth / 13.5f
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-            trierCartes(cartes).forEach { CarteUnifiee(it, largeurCarte, largeurCarte * 1.6f, fond = Color.White) }
+            trierCartes(cartes).forEach { CarteUnifiee(it, largeurCarte, largeurCarte * RATIO_HAUTEUR_CARTE, fond = Color.White) }
         }
     }
 }
@@ -373,6 +370,122 @@ fun reconstruireEncheres(
     return encheres
 }
 
+// =========================================================================
+// Vérification de la cohérence d'un enchaînement d'enchères (04/12/2026,
+// demande de Marco) - règles bridge appliquées dans l'ordre chronologique :
+//  - une annonce (niveau+couleur) doit toujours être strictement plus haute
+//    que la précédente annonce réelle (1♣ < 1♦ < 1♥ < 1♠ < 1SA < 2♣ < ...).
+//  - un Contre n'est possible qu'après une annonce de l'équipe adverse, et
+//    seulement si elle n'est pas déjà contrée/surcontrée.
+//  - un Surcontre n'est possible qu'après un Contre adverse sur sa propre
+//    annonce, et seulement si elle n'est pas déjà surcontrée.
+//  - une nouvelle annonce annule tout Contre/Surcontre en cours (le Contre
+//    redevient possible, sur cette nouvelle annonce).
+//  - l'enchère se termine par 3 passes consécutives après la dernière vraie
+//    annonce (ou 4 passes dès le début si personne n'a annoncé) - tout ce
+//    qui apparaîtrait après coup est incohérent.
+// Retourne, pour chaque annonce dans l'ordre, si elle est cohérente avec
+// tout ce qui précède - une annonce incohérente est affichée "?" (voir
+// TableauEncheres) au lieu d'être jugée fausse à tort (ex. contrat final
+// mal transcrit) : utile pour repérer une erreur de saisie.
+// =========================================================================
+private val ORDRE_COULEURS_ENCHERE = listOf("♣", "♦", "♥", "♠", "SA")
+
+private fun rangAnnonce(annonce: String): Int? {
+    val niveau = annonce.firstOrNull()?.digitToIntOrNull() ?: return null
+    val rangCouleur = ORDRE_COULEURS_ENCHERE.indexOf(annonce.drop(1))
+    if (rangCouleur < 0) return null
+    return (niveau - 1) * ORDRE_COULEURS_ENCHERE.size + rangCouleur
+}
+
+private fun estPasseAnnonce(a: String) = a.equals("Passe", true) || a.equals("Pass", true)
+private fun estContreAnnonce(a: String) = a.equals("Contre", true) || a.equals("X", true)
+private fun estSurcontreAnnonce(a: String) = a.equals("Surcontre", true) || a.equals("XX", true)
+
+private fun memeCampAnnonce(j1: String, j2: String) =
+    (j1 == "N" && j2 == "S") || (j1 == "S" && j2 == "N") ||
+    (j1 == "E" && j2 == "O") || (j1 == "O" && j2 == "E")
+
+fun validerCoherenceEncheres(encheres: List<AnnonceJoueur>): List<Boolean> {
+    val valide = MutableList(encheres.size) { true }
+    var dernierRang: Int? = null
+    var auteurDernierBid: String? = null
+    var contreActif = false
+    var surcontreActif = false
+    var passesConsecutives = 0
+    var enchereTerminee = false
+
+    encheres.forEachIndexed { i, ann ->
+        if (enchereTerminee) {
+            valide[i] = false
+            return@forEachIndexed
+        }
+        when {
+            estPasseAnnonce(ann.annonce) -> {
+                passesConsecutives++
+                val finAtteinte =
+                    if (dernierRang == null) passesConsecutives >= 4 else passesConsecutives >= 3
+                if (finAtteinte) enchereTerminee = true
+            }
+            estContreAnnonce(ann.annonce) -> {
+                val ok = dernierRang != null && auteurDernierBid != null && !contreActif &&
+                    !surcontreActif && !memeCampAnnonce(ann.joueur, auteurDernierBid!!)
+                if (!ok) valide[i] = false
+                else { contreActif = true; passesConsecutives = 0 }
+            }
+            estSurcontreAnnonce(ann.annonce) -> {
+                val ok = contreActif && !surcontreActif && auteurDernierBid != null &&
+                    memeCampAnnonce(ann.joueur, auteurDernierBid!!)
+                if (!ok) valide[i] = false
+                else { surcontreActif = true; passesConsecutives = 0 }
+            }
+            else -> {
+                val rang = rangAnnonce(ann.annonce)
+                if (rang == null || (dernierRang != null && rang <= dernierRang!!)) {
+                    valide[i] = false
+                } else {
+                    dernierRang = rang
+                    auteurDernierBid = ann.joueur
+                    contreActif = false
+                    surcontreActif = false
+                    passesConsecutives = 0
+                }
+            }
+        }
+    }
+    return valide
+}
+
+// 04/12/2026 (demande de Marco) : complète la clôture d'une enchère par les 3 passes finales
+// si elles ne sont pas toutes déjà présentes après la dernière vraie annonce - pratique quand
+// on arrête de saisir dès que le contrat final est joué, sans retaper les derniers "Passe".
+// Ne touche à rien si quelque chose d'autre qu'un passe suit déjà la dernière annonce
+// (laissé tel quel pour que validerCoherenceEncheres signale l'incohérence normalement).
+private fun completerParPassesFinales(
+    encheres: List<AnnonceJoueur>,
+    positionsSource: List<String>
+): List<AnnonceJoueur> {
+    if (encheres.isEmpty()) return encheres
+    val indexDerniereAnnonceReelle = encheres.indexOfLast {
+        !estPasseAnnonce(it.annonce) && !estContreAnnonce(it.annonce) && !estSurcontreAnnonce(it.annonce)
+    }
+    if (indexDerniereAnnonceReelle < 0) return encheres
+    for (i in indexDerniereAnnonceReelle + 1 until encheres.size) {
+        if (!estPasseAnnonce(encheres[i].annonce)) return encheres
+    }
+    val passesExistantes = encheres.size - 1 - indexDerniereAnnonceReelle
+    if (passesExistantes >= 3) return encheres
+    val resultat = encheres.toMutableList()
+    var indexRotation = positionsSource.indexOf(encheres.last().joueur)
+    repeat(3 - passesExistantes) {
+        indexRotation = (indexRotation + 1) % positionsSource.size
+        resultat.add(AnnonceJoueur(positionsSource[indexRotation], "Passe"))
+    }
+    return resultat
+}
+
+private data class CelluleEnchere(val texte: String, val couleur: Color, val erreur: Boolean)
+
 @Composable
 fun TableauEncheres(
     encheres: List<AnnonceJoueur>,
@@ -382,28 +495,50 @@ fun TableauEncheres(
     donneur: String = ""
 ) {
     val positionsSource = listOf("N", "E", "S", "O")
-    val encheresFinales = if (encheres.isEmpty() && contrat.isNotEmpty() && declarant.isNotEmpty()) {
+    // 04/12/2026 (demande de Marco) : la reconstruction depuis le seul contrat final (cas
+    // "pas d'historique détaillé", ex. import PBN) ne construit qu'une seule vraie annonce
+    // entourée de passes - toujours cohérente par construction, donc jamais besoin (ni
+    // possible : format de contrat différent, lettres P/C/K/T et pas symboles ♠♥♦♣) de la
+    // faire vérifier par validerCoherenceEncheres ci-dessous.
+    val reconstruiteDepuisContrat = encheres.isEmpty() && contrat.isNotEmpty() && declarant.isNotEmpty()
+    val encheresBrutes = if (reconstruiteDepuisContrat) {
         Log.i("AffichageDonneEcran", "TableauEncheres🔄 Reconstruction des enchères depuis contrat: $contrat par $declarant")
         reconstruireEncheres(contrat, declarant, donneur)
     } else {
         encheres
     }
+    // 04/12/2026 (demande de Marco) : complète automatiquement par les 3 passes de clôture
+    // après la dernière vraie annonce si elles n'ont pas toutes été saisies (cohérent avec la
+    // règle "fin d'enchère dès 3 passes" - pas besoin de forcer la saisie des derniers passes
+    // une fois le contrat déjà déterminé). Non appliqué à la reconstruction depuis contrat,
+    // qui ajoute déjà elle-même ses 3 passes.
+    val encheresFinales = if (reconstruiteDepuisContrat) encheresBrutes
+        else completerParPassesFinales(encheresBrutes, positionsSource)
 
-    val encheresAlignees = mutableListOf<String>()
+    val encheresAlignees = mutableListOf<CelluleEnchere?>()
 
     if (encheresFinales.isNotEmpty()) {
         val premierJoueur = encheresFinales.first().joueur
         val decalage = positionsSource.indexOf(premierJoueur)
-        repeat(decalage) { encheresAlignees.add("") }
-        encheresFinales.forEach { ann ->
+        repeat(decalage) { encheresAlignees.add(null) }
+        val validites = if (reconstruiteDepuisContrat) null else validerCoherenceEncheres(encheresFinales)
+        encheresFinales.forEachIndexed { idx, ann ->
             val texteOriginal = ann.annonce.uppercase()
+            val valide = validites == null || validites.getOrElse(idx) { true }
             val texteFormate = when {
                 texteOriginal == "PASSE" -> "Passe"
                 texteOriginal == "X" || texteOriginal == "CONTRE" -> "X"
                 texteOriginal == "XX" || texteOriginal == "SURCONTRE" -> "XX"
                 else -> formatContrat(texteOriginal)
             }
-            encheresAlignees.add(texteFormate)
+            // 04/12/2026 (demande de Marco) : Contre en rouge, Surcontre en bleu.
+            val couleur = when {
+                !valide -> Color.Black
+                texteFormate == "X" -> Color.Red
+                texteFormate == "XX" -> Color(0xFF0D47A1)
+                else -> Color.Unspecified
+            }
+            encheresAlignees.add(CelluleEnchere(texteFormate, couleur, erreur = !valide))
         }
     }
 
@@ -438,13 +573,24 @@ fun TableauEncheres(
                 items(lignes) { ligne ->
                     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
                         for (i in 0..3) {
-                            val texte = ligne.getOrNull(i) ?: ""
+                            val cellule = ligne.getOrNull(i)
                             Box(
                                 modifier = Modifier.weight(1f).fillMaxHeight().border(1.dp, Color(0xFF546E7A)).padding(vertical = 6.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (texte.isNotEmpty())
-                                    TextSuites(texte, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                                if (cellule != null) {
+                                    if (cellule.erreur) {
+                                        // 04/12/2026 (demande de Marco) : en cas d'incohérence, on
+                                        // garde l'annonce saisie (pas seulement "?") + un "?" rouge
+                                        // plus grand, pour repérer l'erreur sans perdre l'information.
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            TextSuites(cellule.texte, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = cellule.couleur)
+                                            Text("?", color = Color.Red, fontWeight = FontWeight.Black, fontSize = 20.sp)
+                                        }
+                                    } else {
+                                        TextSuites(cellule.texte, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = cellule.couleur)
+                                    }
+                                }
                             }
                         }
                     }

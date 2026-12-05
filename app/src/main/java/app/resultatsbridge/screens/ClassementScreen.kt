@@ -12,8 +12,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import app.resultatsbridge.common.model.ClassementItem
+import app.resultatsbridge.common.ui.components.BoutonRetour
 import app.resultatsbridge.common.utils.libelleCampMitchell
 import kotlin.math.floor
 
@@ -23,7 +25,10 @@ import kotlin.math.floor
 @Composable
 fun SafeClassementScreen(
     classement: List<ClassementItem>,
-    onConsulterDetails: () -> Unit
+    onConsulterDetails: () -> Unit,
+    titre: String = "🏆 Classement Final",
+    onRetour: (() -> Unit)? = null,
+    extraContent: (@Composable () -> Unit)? = null
 ) {
     Log.i("SafeClassementScreen", "🧩 Entrée dans SafeClassementScreen (${classement.size} équipes)")
 
@@ -39,7 +44,10 @@ fun SafeClassementScreen(
     } else {
         ClassementScreen(
             classement         = classement,
-            onConsulterDetails = onConsulterDetails
+            onConsulterDetails = onConsulterDetails,
+            titre               = titre,
+            onRetour            = onRetour,
+            extraContent        = extraContent
         )
     }
 }
@@ -47,7 +55,14 @@ fun SafeClassementScreen(
 @Composable
 fun ClassementScreen(
     classement: List<ClassementItem>,
-    onConsulterDetails: () -> Unit
+    onConsulterDetails: () -> Unit,
+    titre: String = "🏆 Classement Final",
+    onRetour: (() -> Unit)? = null,
+    // 29/10/2026 (demande de Marco) : permet d'ajouter, sous le titre, les
+    // boutons "classement de chaque mouvement" sur l'écran de classement
+    // final (le mouvement 3 ne passe jamais par l'écran de classement
+    // provisoire habituel, puisqu'il n'y a pas de mouvement suivant après).
+    extraContent: (@Composable () -> Unit)? = null
 ) {
     // Détecter si c'est un tournoi Mitchell (au moins un item a une orientation)
     val estMitchell = classement.any { it.orientationMitchell != null }
@@ -58,12 +73,31 @@ fun ClassementScreen(
             .background(MaterialTheme.colorScheme.background)
             .padding(8.dp)
     ) {
-        Text(
-            text       = "🏆 Classement Final",
-            style      = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold,
-            modifier   = Modifier.align(Alignment.CenterHorizontally)
-        )
+        // 29/10/2026 (demande de Marco) : bouton retour identique aux autres
+        // écrans (BoutonRetour standard, en haut), uniquement pour le
+        // classement provisoire — le classement final n'en a pas besoin.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (onRetour != null) {
+                BoutonRetour(onClick = onRetour, size = 40.dp)
+            }
+            Text(
+                text       = titre,
+                style      = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                textAlign  = TextAlign.Center,
+                modifier   = Modifier.weight(1f)
+            )
+            if (onRetour != null) {
+                Spacer(modifier = Modifier.width(40.dp))
+            }
+        }
+
+        if (extraContent != null) {
+            extraContent()
+        }
 
         Spacer(modifier = Modifier.height(8.dp))
 
@@ -194,7 +228,10 @@ private fun CarteEquipe(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment     = Alignment.CenterVertically
         ) {
-            Column {
+            // 29/10/2026 (demande de Marco) : les 2 noms sur une seule ligne
+            // élargissaient cette colonne au maximum, ne laissant plus de
+            // place pour les points. Un nom par ligne (empilés) à la place.
+            Column(modifier = Modifier.weight(1f)) {
                 // Afficher NS/EO si Mitchell
                 val libelleCamp = libelleCampMitchell(item.orientationMitchell, item.campIndexMitchell)
                 val suffixeOrientation = libelleCamp?.let { " ($it)" } ?: ""
@@ -203,10 +240,8 @@ private fun CarteEquipe(
                     style      = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
-                Text(
-                    text  = "${item.joueur1Prenom} ${item.joueur1Nom} & ${item.joueur2Prenom} ${item.joueur2Nom}",
-                    style = MaterialTheme.typography.bodyMedium
-                )
+                Text(text = "${item.joueur1Prenom} ${item.joueur1Nom}", style = MaterialTheme.typography.bodyMedium)
+                Text(text = "${item.joueur2Prenom} ${item.joueur2Nom}", style = MaterialTheme.typography.bodyMedium)
             }
             Column(horizontalAlignment = Alignment.End) {
                 Text(

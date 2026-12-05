@@ -11,16 +11,12 @@ import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -281,8 +277,6 @@ private fun EcranChoixMode(
             }
 
             Spacer(modifier = Modifier.weight(1f))
-            BoutonRetourRouge(onRetour)
-            Spacer(modifier = Modifier.height(4.dp))
         }
     }
 }
@@ -347,8 +341,6 @@ private fun EcranChoixDonne(
             }
 
             Spacer(modifier = Modifier.height(8.dp))
-            BoutonRetourRouge(onRetour)
-            Spacer(modifier = Modifier.height(4.dp))
         }
     }
 }
@@ -420,10 +412,7 @@ private fun EcranRepartitionLot(
             }
 
             Spacer(modifier = Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                BoutonRetourRouge(onRetour)
-                Button(onClick = onValide, modifier = Modifier.weight(1f)) { Text(texteBouton) }
-            }
+            Button(onClick = onValide, modifier = Modifier.fillMaxWidth()) { Text(texteBouton) }
             Spacer(modifier = Modifier.height(4.dp))
         }
     }
@@ -458,7 +447,6 @@ private fun EcranVerifChoix(
 
             Spacer(modifier = Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                BoutonRetourRouge(onRetour)
                 Button(
                     onClick = onVerifieVisuellement,
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
@@ -523,13 +511,10 @@ private fun EcranVerifResultat(
             }
 
             Spacer(modifier = Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                BoutonRetourRouge(onRetour)
-                Button(
-                    onClick = onValiderEtEnregistrer,
-                    modifier = Modifier.weight(1f)
-                ) { Text("💾 Valider et enregistrer") }
-            }
+            Button(
+                onClick = onValiderEtEnregistrer,
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("💾 Valider et enregistrer") }
             Spacer(modifier = Modifier.height(4.dp))
         }
     }
@@ -565,20 +550,6 @@ private fun ordreDePoseParPosition(mainsValidees: List<List<Carte>>, donneCible:
         }
     }
     return resultat
-}
-
-// Même convention que le reste de l'appli (flèche blanche sur cercle rouge, voir
-// AffichageMainsScreen.kt) : bouton retour explicite, distinct du retour système.
-@Composable
-private fun BoutonRetourRouge(onRetour: () -> Unit) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.clickable { onRetour() }.padding(2.dp)
-    ) {
-        Box(Modifier.size(32.dp).background(Color.Red, CircleShape), contentAlignment = Alignment.Center) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Retour", tint = Color.White, modifier = Modifier.size(18.dp))
-        }
-    }
 }
 
 // Hauteur commune au bandeau du label et à chaque ligne de couleur — même gabarit pour les
