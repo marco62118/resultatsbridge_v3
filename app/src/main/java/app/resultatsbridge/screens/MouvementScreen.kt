@@ -394,8 +394,13 @@ fun MouvementScreen(
     }
 
     val entameDisponible = contratState.value.entameCarte.isNotEmpty() && contratState.value.entameCouleur.isNotEmpty()
+    // 12/12/2026 (demande de Marco) : si les mains de cette donne sont déjà connues (saisies
+    // par une équipe précédente), le bouton Valider doit apparaître dès que les résultats sont
+    // affichés, en plus des boutons "Mains manuel"/"Mains photo" - pas besoin d'y cliquer pour
+    // pouvoir valider. Mais il faut quand même d'abord avoir cliqué "Résultats ?".
+    val mainsDejaConnues = donneEnCours?.mains?.let { it.size == 4 && it.all { m -> m.size == 13 } } == true
     val donneButtonVisible = when (modeJeu) {
-        "encheres_mains" -> visiteMainsEffectuee.value
+        "encheres_mains" -> aCliqueAfficherResultats.value && (visiteMainsEffectuee.value || mainsDejaConnues)
         else             -> aCliqueAfficherResultats.value && entameDisponible
     }
 
@@ -1024,63 +1029,6 @@ fun MouvementScreen(
                                     historique = historiqueAConserver
                                 ))
                             }
-                            if (afficherMains && !aCliqueAfficherMains.value) {
-                                Spacer(Modifier.height(10.dp))
-                                val saveContrat = {
-                                    val contratActuel = (contratFinal ?: contratState.value).copy(
-                                        niveau = contratState.value.niveau, couleur = contratState.value.couleur,
-                                        declarant = contratState.value.declarant, insulte = contratState.value.insulte,
-                                        entameCarte = contratState.value.entameCarte, entameCouleur = contratState.value.entameCouleur,
-                                        historique = (contratFinal?.historique ?: contratState.value.historique),
-                                        signe = resultat.value.signe, plis = resultat.value.plis, points = resultat.value.points
-                                    )
-                                    onMajContrat(contratActuel)
-                                    aCliqueAfficherMains.value = true
-                                }
-                                // 01/12/2026 (demande de Marco) : toujours les 2 mêmes boutons, jamais
-                                // remplacés par un bouton "Vérification" - au clic, on récupère les
-                                // mains déjà connues (si une équipe précédente a vraiment réussi à les
-                                // saisir) pour pré-remplir l'écran qui s'ouvre, qui reste de toute façon
-                                // toujours modifiable.
-                                val mainsConnuesLocal = donneEnCours?.mains
-                                    ?.takeIf { it.size == 4 && it.all { m -> m.size == 13 } }
-                                    ?.map { codes -> codes.map { Carte.fromCode(it) } }
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(modifier = Modifier.weight(1f), onClick = {
-                                        saveContrat()
-                                        scope.launch {
-                                            val mains = mainsConnuesLocal
-                                                ?: numeroDonneEnCours?.let { recupererMainsExistantes(it) }
-                                            onAfficherMains(mains)
-                                        }
-                                    }) {
-                                        Text("✏️ Mains manuel", textAlign = TextAlign.Center, fontSize = 13.sp, maxLines = 1)
-                                    }
-                                    Button(modifier = Modifier.weight(1f), onClick = {
-                                        saveContrat()
-                                        scope.launch {
-                                            val mains = mainsConnuesLocal
-                                                ?: numeroDonneEnCours?.let { recupererMainsExistantes(it) }
-                                            onAfficherMainsPhoto(mains)
-                                        }
-                                    }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B5E20))) {
-                                        Text("📷 Mains photo", textAlign = TextAlign.Center, fontSize = 13.sp, maxLines = 1)
-                                    }
-                                }
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(16.dp))
-                        if (donneButtonVisible) {
-                            Button(
-                                modifier = Modifier.fillMaxWidth(),
-                                // 24/11/2026 (bug signalé par Marco) : un résultat incohérent (ex. "+0")
-                                // tombe sur le sentinel points=9999 et s'affichait déjà en rouge, mais
-                                // rien n'empêchait de Valider quand même - désormais bloqué ici.
-                                enabled = resultat.value.points != 9999,
-                                onClick = {
-                                    showConfirmDialog = true
-                                }
-                            ) { Text("Valider") }
                         }
                     }
                 }
@@ -1088,6 +1036,67 @@ fun MouvementScreen(
         }
 
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // 12/12/2026 (demande de Marco) : boutons "Mains manuel"/"Mains photo" et bouton
+            // Valider sortis de la zone qui défile - toujours visibles ensemble dans la barre
+            // fixe en bas, sans avoir besoin de scroller (notamment quand les mains sont déjà
+            // connues : les 2 boutons mains restent affichés en même temps que Valider).
+            if (contratComplet && entameDisponible && aCliqueAfficherResultats.value &&
+                afficherMains && !aCliqueAfficherMains.value
+            ) {
+                val saveContrat = {
+                    val contratActuel = (contratFinal ?: contratState.value).copy(
+                        niveau = contratState.value.niveau, couleur = contratState.value.couleur,
+                        declarant = contratState.value.declarant, insulte = contratState.value.insulte,
+                        entameCarte = contratState.value.entameCarte, entameCouleur = contratState.value.entameCouleur,
+                        historique = (contratFinal?.historique ?: contratState.value.historique),
+                        signe = resultat.value.signe, plis = resultat.value.plis, points = resultat.value.points
+                    )
+                    onMajContrat(contratActuel)
+                    aCliqueAfficherMains.value = true
+                }
+                // 01/12/2026 (demande de Marco) : toujours les 2 mêmes boutons, jamais
+                // remplacés par un bouton "Vérification" - au clic, on récupère les
+                // mains déjà connues (si une équipe précédente a vraiment réussi à les
+                // saisir) pour pré-remplir l'écran qui s'ouvre, qui reste de toute façon
+                // toujours modifiable.
+                val mainsConnuesLocal = donneEnCours?.mains
+                    ?.takeIf { it.size == 4 && it.all { m -> m.size == 13 } }
+                    ?.map { codes -> codes.map { Carte.fromCode(it) } }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(modifier = Modifier.weight(1f), onClick = {
+                        saveContrat()
+                        scope.launch {
+                            val mains = mainsConnuesLocal
+                                ?: numeroDonneEnCours?.let { recupererMainsExistantes(it) }
+                            onAfficherMains(mains)
+                        }
+                    }) {
+                        Text("✏️ Mains manuel", textAlign = TextAlign.Center, fontSize = 13.sp, maxLines = 1)
+                    }
+                    Button(modifier = Modifier.weight(1f), onClick = {
+                        saveContrat()
+                        scope.launch {
+                            val mains = mainsConnuesLocal
+                                ?: numeroDonneEnCours?.let { recupererMainsExistantes(it) }
+                            onAfficherMainsPhoto(mains)
+                        }
+                    }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B5E20))) {
+                        Text("📷 Mains photo", textAlign = TextAlign.Center, fontSize = 13.sp, maxLines = 1)
+                    }
+                }
+            }
+            if (donneButtonVisible) {
+                Button(
+                    modifier = Modifier.fillMaxWidth(),
+                    // 24/11/2026 (bug signalé par Marco) : un résultat incohérent (ex. "+0")
+                    // tombe sur le sentinel points=9999 et s'affichait déjà en rouge, mais
+                    // rien n'empêchait de Valider quand même - désormais bloqué ici.
+                    enabled = resultat.value.points != 9999,
+                    onClick = {
+                        showConfirmDialog = true
+                    }
+                ) { Text("Valider") }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
