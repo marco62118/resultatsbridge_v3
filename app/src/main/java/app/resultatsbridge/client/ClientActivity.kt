@@ -1,6 +1,7 @@
 ﻿// ACTIVITÉ : Joueur — activité principale, gère toutes les étapes EtapeClient
 package app.resultatsbridge.client
 
+import android.graphics.Bitmap
 import android.os.Bundle
 import android.util.Log
 import androidx.activity.compose.setContent
@@ -70,11 +71,13 @@ import app.resultatsbridge.screens.EcranMessage
 import app.resultatsbridge.screens.EncheresCartonAutoScreen
 import app.resultatsbridge.screens.EncheresCartonScreen
 import app.resultatsbridge.screens.EncheresParJoueurScreen
+import app.resultatsbridge.screens.EncheresPhotosDebugDialog
 import app.resultatsbridge.screens.MouvementScreen
 import app.resultatsbridge.screens.ResultatsDetails4Equ2T21DScreen
 import app.resultatsbridge.screens.ResultatsDetailsScreen
 import app.resultatsbridge.screens.SafeClassementScreen
 import app.resultatsbridge.screens.SelectionEquipeScreen
+import app.resultatsbridge.screens.VerificationEncheresPhotoScreen
 import kotlin.jvm.javaClass
 
 class ClientActivity : BaseActivity() {
@@ -112,6 +115,19 @@ class ClientActivity : BaseActivity() {
                 val indexDonneAJouer = remember { mutableStateOf(0) }
 
                 val contratFinal = remember { mutableStateOf<ContratInfo?>(null) }
+                // 08/12/2026 (demande de Marco) : résultat de l'analyse auto des 4 photos
+                // d'enchères quand elle n'aboutit pas à une lecture unique et légale - affiché
+                // par VerificationEncheresPhotoScreen (voir EtapeClient.VERIFICATION_ENCHERES_PHOTO).
+                var resultatAnalyseEncheres by remember { mutableStateOf<ResultatReconstruction?>(null) }
+                // 10/12/2026 (demande de Marco : "je n'ai pas de viewer sur les enchères") : remonté
+                // ICI depuis MouvementScreen.kt, car sur Échec/Ambigu la navigation vers
+                // VERIFICATION_ENCHERES_PHOTO démonte MouvementScreen avant que le bouton "🔍" qui y
+                // vivait ait pu être cliqué. Ici l'état et le Dialog survivent au changement d'étape.
+                val photosEncheresDebug = remember { mutableStateListOf<Triple<String, Bitmap, List<EncheresDetector.Detection>>>() }
+                var afficherPhotosEncheresDebug by remember { mutableStateOf(false) }
+                DisposableEffect(Unit) {
+                    onDispose { photosEncheresDebug.forEach { (_, bmp, _) -> bmp.recycle() } }
+                }
                 val donneAEnregistrer = remember { mutableStateOf<DonneDataAEnregistrer?>(null) }
                 val mainsSelectionnees = remember { mutableStateOf<List<List<Carte>>?>(null) }
                 // 01/12/2026 (demande de Marco) : mains déjà saisies par une équipe précédente pour
@@ -823,6 +839,7 @@ class ClientActivity : BaseActivity() {
                         EtapeClient.AFFICHAGE_DONNE            -> "Affichage donne"
                         EtapeClient.VERIFICATION_MAINS         -> "Vérification mains"
                         EtapeClient.VERIFICATION_MAINS_AFFICHAGE -> "Affichage vérification mains"
+                        EtapeClient.VERIFICATION_ENCHERES_PHOTO -> "Vérification enchères (photo)"
                         EtapeClient.ERREUR                     -> "ERREUR"
                     }
                     AppScaffold(
@@ -918,6 +935,7 @@ class ClientActivity : BaseActivity() {
                                                 contratFinal.value =
                                                     null; mainsSelectionnees.value =
                                                     null; aCliqueAfficherMains.value = false
+                                                resultatAnalyseEncheres = null
                                                 mvntTermineNumero.value = mvnt.mvntNumero - 1
                                                 equipesMvntTermine.value =
                                                     mvnt.equipeNS to mvnt.equipeEO
@@ -977,6 +995,7 @@ class ClientActivity : BaseActivity() {
                                                         contratFinal.value =
                                                             null; mainsSelectionnees.value =
                                                             null; aCliqueAfficherMains.value = false
+                                                        resultatAnalyseEncheres = null
                                                     }
                                                     changementDeMouvement.value =
                                                         futurMvnt?.let { f ->
@@ -1066,6 +1085,7 @@ class ClientActivity : BaseActivity() {
                                                         contratFinal.value =
                                                             null; mainsSelectionnees.value =
                                                             null; aCliqueAfficherMains.value = false
+                                                        resultatAnalyseEncheres = null
                                                     }
                                                     changementDeMouvement.value =
                                                         futurMvntDefaillance?.let { f ->
@@ -1101,6 +1121,7 @@ class ClientActivity : BaseActivity() {
                                                     contratFinal.value =
                                                         null; mainsSelectionnees.value =
                                                         null; aCliqueAfficherMains.value = false
+                                                    resultatAnalyseEncheres = null
                                                     indexDonneAJouer.value = mvnt.indexDonneAJouer
                                                     Log.i(
                                                         "RECUPER_MOUVEMENT",
@@ -1169,6 +1190,7 @@ class ClientActivity : BaseActivity() {
                                         mouvement.value = null
                                         contratFinal.value = null
                                         mainsSelectionnees.value = null
+                                        resultatAnalyseEncheres = null
                                         etape.value = EtapeClient.SELECTION_EQUIPE
                                     },
                                     onAfficherMains = { mains ->
@@ -1190,6 +1212,24 @@ class ClientActivity : BaseActivity() {
                                         etape.value = EtapeClient.ENREGISTRE_DONNE
                                     },
                                     onMajContrat = { contratFinal.value = it },
+                                    onAnalyseEncheresAmbigue = { resultat ->
+                                        resultatAnalyseEncheres = resultat
+                                        // 12/12/2026 (demande de Marco) : une lecture UNIQUE ne
+                                        // force plus la navigation vers l'écran de vérification -
+                                        // seul le résultat est mémorisé, pour le bouton "👁".
+                                        if (resultat !is ResultatReconstruction.Unique) {
+                                            etape.value = EtapeClient.VERIFICATION_ENCHERES_PHOTO
+                                        }
+                                    },
+                                    encheresDisponibles = resultatAnalyseEncheres != null,
+                                    onVoirEncheres = { etape.value = EtapeClient.VERIFICATION_ENCHERES_PHOTO },
+                                    photosEncheresDebug = photosEncheresDebug,
+                                    onPhotosEncheresAnalysees = { photos ->
+                                        photosEncheresDebug.forEach { (_, bmp, _) -> bmp.recycle() }
+                                        photosEncheresDebug.clear()
+                                        photosEncheresDebug.addAll(photos)
+                                    },
+                                    onOuvrirPhotosEncheresDebug = { afficherPhotosEncheresDebug = true },
                                     aCliqueAfficherMains = aCliqueAfficherMains,
                                     visiteMainsEffectuee = visiteMainsEffectuee,
                                     mainsSelectionnees = mainsSelectionnees,
@@ -1340,6 +1380,38 @@ class ClientActivity : BaseActivity() {
                                 }
                             }
 
+                            EtapeClient.VERIFICATION_ENCHERES_PHOTO -> {
+                                val resultat = resultatAnalyseEncheres
+                                if (resultat != null) {
+                                    val mvnt = mouvement.value
+                                    val donneActuelle = mvnt?.donnes?.getOrNull(mvnt.indexDonneAJouer)
+                                    VerificationEncheresPhotoScreen(
+                                        resultat = resultat,
+                                        donneur = donneActuelle?.donneur ?: "N",
+                                        vulnerable = donneActuelle?.vulnerable ?: "P",
+                                        photosEncheresDebug = photosEncheresDebug,
+                                        onOuvrirPhotosEncheresDebug = { afficherPhotosEncheresDebug = true },
+                                        onEnregistrer = { contratInfo ->
+                                            contratFinal.value = contratInfo
+                                            // 12/12/2026 : NE PAS effacer resultatAnalyseEncheres
+                                            // ici - le bouton "👁" doit continuer à fonctionner
+                                            // tant qu'on reste sur cette donne.
+                                            etape.value = EtapeClient.MOUVEMENT_EN_COURS
+                                        },
+                                        onCorrigerManuellement = {
+                                            donneur = donneActuelle?.donneur ?: "N"
+                                            versionEncheres = 1
+                                            resultatAnalyseEncheres = null
+                                            etape.value = EtapeClient.ENCHERES
+                                        },
+                                        onRetour = {
+                                            // 12/12/2026 : idem, on garde le résultat pour le "👁".
+                                            etape.value = EtapeClient.MOUVEMENT_EN_COURS
+                                        }
+                                    )
+                                }
+                            }
+
                             EtapeClient.AFFICHAGE_MAINS -> {}
                             EtapeClient.AFFICHAGE_MAINS_PHOTO -> {}
                             EtapeClient.DIALOG_RELAIS -> {}
@@ -1447,6 +1519,7 @@ class ClientActivity : BaseActivity() {
                                             mouvement.value?.copy(indexDonneAJouer = retour)
                                         contratFinal.value = null; aCliqueAfficherMains.value =
                                             false; mainsSelectionnees.value = null
+                                        resultatAnalyseEncheres = null
                                         etape.value = EtapeClient.MOUVEMENT_EN_COURS
                                     }
                                 }
@@ -1757,6 +1830,14 @@ class ClientActivity : BaseActivity() {
                             }
                         }
                     } // FIN AppScaffold
+                }
+
+                if (afficherPhotosEncheresDebug && photosEncheresDebug.isNotEmpty()) {
+                    EncheresPhotosDebugDialog(
+                        photos = photosEncheresDebug.toList(),
+                        nomsComplets = mapOf("N" to "Nord", "E" to "Est", "S" to "Sud", "O" to "Ouest"),
+                        onDismiss = { afficherPhotosEncheresDebug = false }
+                    )
                 }
             }
         }

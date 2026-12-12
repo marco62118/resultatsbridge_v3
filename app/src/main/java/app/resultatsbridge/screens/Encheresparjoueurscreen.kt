@@ -344,7 +344,7 @@ fun PaveAnnonce(annonce: String) {
         "Surcontre"     -> Color(0xFF1565C0)
         else            -> Color.Gray
     }
-    Surface( 
+    Surface(
         color  = couleurFond,
         shape  = RoundedCornerShape(6.dp),
         border = BorderStroke(1.5.dp, couleurBord)

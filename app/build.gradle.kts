@@ -7,7 +7,7 @@ plugins {
 // Numéro de version unique : change seulement ici pour chaque nouvelle release.
 // Il est repris automatiquement dans le nom affiché à l'installation (app_name)
 // et dans le nom du fichier .apk généré.
-val appVersionName = "3.4"
+val appVersionName = "3.5"
 
 android {
     namespace = "app.resultatsbridge"
@@ -17,7 +17,7 @@ android {
         applicationId = "app.resultatsbridge.v3"
         minSdk = 23
         targetSdk = 36
-        versionCode = 5
+        versionCode = 6
         versionName = appVersionName
 
         resValue("string", "app_name", "Résultats Bridge V$appVersionName")

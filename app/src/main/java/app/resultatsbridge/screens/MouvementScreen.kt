@@ -1,7 +1,27 @@
 ﻿// ÉCRAN : Mouvement — saisie du résultat de la donne en cours
 package app.resultatsbridge.screens
 
+import android.Manifest
+import android.content.ContentValues
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.os.Build
+import android.provider.MediaStore
 import android.util.Log
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import androidx.exifinterface.media.ExifInterface
+import app.resultatsbridge.client.BoxDetecte
+import app.resultatsbridge.client.EncheresDetector
+import app.resultatsbridge.client.ReconstructionEncheres
+import app.resultatsbridge.client.ResultatReconstruction
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,11 +54,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -109,6 +132,23 @@ fun MouvementScreen(
     onAfficherMains: (List<List<Carte>>?) -> Unit,
     onAfficherMainsPhoto: (List<List<Carte>>?) -> Unit = {},
     onMajContrat: (ContratInfo) -> Unit,
+    // 08/12/2026 (demande de Marco), étendu le 12/12/2026 : appelé à CHAQUE fin d'analyse auto des
+    // 4 photos d'enchères, lecture unique/légale comprise (avant, seul le cas ambigu/échec était
+    // remonté - demande de Marco : "je ne peux pas voir le tableau après les photos" dans le cas
+    // normal). Charge à ClientActivity.kt de décider s'il faut aussi naviguer vers
+    // VERIFICATION_ENCHERES_PHOTO (ambigu/échec) ou juste mémoriser le résultat pour le bouton
+    // "👁" (lecture unique, retour direct à la saisie du contrat).
+    onAnalyseEncheresAmbigue: (ResultatReconstruction) -> Unit = {},
+    // 12/12/2026 (demande de Marco) : bouton "👁" à côté du contrat affiché, pour rouvrir le
+    // tableau des enchères même quand l'analyse a été directe (lecture unique). N'apparaît que si
+    // un résultat d'analyse existe encore pour la donne en cours (encheresDisponibles).
+    encheresDisponibles: Boolean = false,
+    onVoirEncheres: () -> Unit = {},
+    // 10/12/2026 : état remonté dans ClientActivity.kt (survit à la navigation vers
+    // VERIFICATION_ENCHERES_PHOTO, contrairement à un état local qui serait démonté avec cet écran).
+    photosEncheresDebug: List<Triple<String, Bitmap, List<EncheresDetector.Detection>>> = emptyList(),
+    onPhotosEncheresAnalysees: (List<Triple<String, Bitmap, List<EncheresDetector.Detection>>>) -> Unit = {},
+    onOuvrirPhotosEncheresDebug: () -> Unit = {},
     onEnregistrerDonne: (DonneDataAEnregistrer) -> Unit,
     mainsSelectionnees: State<List<List<Carte>>?>,
     onVerifierMains: (Int) -> Unit,
@@ -138,6 +178,119 @@ fun MouvementScreen(
 
     val scrollState = rememberScrollState()
     val scope       = rememberCoroutineScope()
+    val context     = LocalContext.current
+
+    // 06/12/2026 (demande de Marco) : collecte de photos des cartons d'enchères pendant les
+    // vrais tournois, pour alimenter le dataset Roboflow "Enchères". Rafale de 4 photos dans
+    // l'ordre réel de parole (donneur puis suivants, même fonction ordreEncheresDepuisDonneur
+    // que EncheresParJoueurScreen.kt), puis retour direct à cet écran - indépendant de la saisie
+    // manuelle du contrat.
+    // 08/12/2026 (demande de Marco) : une fois les 4 photos prises, analyse automatique
+    // (EncheresDetector + ReconstructionEncheres) - si une seule lecture légale est trouvée, le
+    // contrat est rempli directement (onMajContrat) ; sinon onAnalyseEncheresAmbigue signale le
+    // résultat incertain pour vérification manuelle (voir VerificationEncheresPhotoScreen.kt).
+    var photoEncheresOuverte      by remember { mutableStateOf(false) }
+    var indexJoueurPhotoEncheres  by remember { mutableStateOf(0) }
+    var fichierPhotoEncheres      by remember { mutableStateOf<File?>(null) }
+    var analyseEncheresEnCours    by remember { mutableStateOf(false) }
+    val bitmapsPhotosEncheres     = remember { mutableStateListOf<Pair<String, Bitmap>>() }
+    var encheresDetector          by remember { mutableStateOf<EncheresDetector?>(null) }
+    DisposableEffect(Unit) {
+        onDispose {
+            encheresDetector?.close()
+        }
+    }
+    val ordreJoueursEncheres = remember(donneEnCours?.donneur) {
+        ordreEncheresDepuisDonneur(donneEnCours?.donneur ?: "N")
+    }
+    val nomsCompletsEncheres = mapOf("N" to "Nord", "E" to "Est", "S" to "Sud", "O" to "Ouest")
+
+    // Décodage redimensionné (le modèle redimensionne de toute façon à 640x480, pas besoin de
+    // garder la pleine résolution capteur en mémoire pour les 4 photos à la fois).
+    // 10/12/2026 (précision de Marco) : contrairement au dataset cartes (toutes les photos
+    // tournées de 90° par Marco avant import, d'où la calibration par téléphone dans
+    // AffichageMainsScreen.kt), le dataset "Enchères" a été transmis à Roboflow TEL QUEL, sans
+    // aucune rotation manuelle - la version a donc été générée avec les photos dans leur
+    // orientation EXIF d'origine. Il faut donc une rotation EXIF standard (pas la calibration
+    // cards) : orientation=6 → 90°, 3 → 180°, 8 → 270°, sinon 0° - exactement ce que fait
+    // l'auto-orient de Roboflow à l'upload.
+    fun decoderBitmapRedimensionne(file: File, maxDim: Int = 960): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        var inSampleSize = 1
+        while (bounds.outWidth / inSampleSize > maxDim || bounds.outHeight / inSampleSize > maxDim) {
+            inSampleSize *= 2
+        }
+        val options = BitmapFactory.Options().apply { this.inSampleSize = inSampleSize }
+        val bmp = BitmapFactory.decodeFile(file.absolutePath, options) ?: return null
+        val orientation = try {
+            ExifInterface(file.absolutePath).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+        } catch (_: Exception) { ExifInterface.ORIENTATION_NORMAL }
+        val degres = when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270
+            else -> 0
+        }
+        Log.i("EncheresPhoto", "EXIF orientation=$orientation → rotation $degres°")
+        if (degres == 0) return bmp
+        val matrix = Matrix().apply { postRotate(degres.toFloat()) }
+        return Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
+    }
+
+    // Contrairement aux photos de mains (debug uniquement, voir sauvegarderPhotoEnGalerie dans
+    // AffichageMainsScreen.kt), ces photos doivent être conservées en RELEASE aussi : c'est le
+    // but même de la fonctionnalité (collecter de vraies photos pendant de vrais tournois joués
+    // avec l'APK publié, pas seulement pendant les tests de développement).
+    fun sauvegarderPhotoEncheresEnGalerie(file: File, nomFichier: String) {
+        try {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, nomFichier)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/ResultatsBridge/Encheres")
+            }
+            val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            if (uri != null) {
+                context.contentResolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
+            }
+        } catch (_: Exception) { /* ignoré volontairement : une photo ratée ne doit pas bloquer le tournoi */ }
+        file.delete()
+    }
+
+    val permLauncherPhotoEncheres = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            // 10/12/2026 : bug trouvé via les logs (Marco : "colonne OUEST vide" + "N" en double) -
+            // une rafale annulée/ratée en cours de route (ex. "Annuler") laissait les photos déjà
+            // prises dans bitmapsPhotosEncheres ; la rafale suivante s'ajoutait à la suite au lieu
+            // de repartir de zéro, décalant tous les sièges d'une position.
+            bitmapsPhotosEncheres.forEach { (_, bmp) -> bmp.recycle() }
+            bitmapsPhotosEncheres.clear()
+            indexJoueurPhotoEncheres = 0
+            fichierPhotoEncheres = File.createTempFile("bridge_encheres_", ".jpg", context.cacheDir)
+            photoEncheresOuverte = true
+        }
+    }
+    // Même correctif que PhotoSaisieContent/AffichageMainsScreen (bug Huawei WRITE_EXTERNAL_STORAGE).
+    val permissionStockageLauncherEncheres = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT <= 28 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+        ) {
+            permissionStockageLauncherEncheres.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        }
+    }
+
+    fun lancerPhotosEncheres() {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            permLauncherPhotoEncheres.launch(Manifest.permission.CAMERA); return
+        }
+        bitmapsPhotosEncheres.forEach { (_, bmp) -> bmp.recycle() }
+        bitmapsPhotosEncheres.clear()
+        indexJoueurPhotoEncheres = 0
+        fichierPhotoEncheres = File.createTempFile("bridge_encheres_", ".jpg", context.cacheDir)
+        photoEncheresOuverte = true
+    }
+
     val aCliqueSurSigne         = remember { mutableStateOf(false) }
     val aCliqueSurPlis          = remember { mutableStateOf(false) }
     val aCliqueSurEntameCarte   = remember { mutableStateOf(false) }
@@ -399,6 +552,7 @@ fun MouvementScreen(
         )
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Column(modifier = Modifier.fillMaxSize()) {
 
         Column(
@@ -604,8 +758,27 @@ fun MouvementScreen(
                     // volontairement conservé (pas supprimé) si le sujet revient un jour -
                     // simplement plus accessible depuis cet écran. Seule v1 (ancien tableau,
                     // EncheresParJoueurScreen.kt) reste utilisée.
-                    Button(onClick = { onEditEncheres(1) }, modifier = Modifier.fillMaxWidth()) {
-                        Text("Enchères")
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { onEditEncheres(1) }, modifier = Modifier.weight(1f)) {
+                            Text("✏️ Enchères")
+                        }
+                        // 06/12/2026 (demande de Marco) : bouton séparé, indépendant de la saisie
+                        // manuelle du contrat - juste la collecte de photos pour le dataset.
+                        Button(
+                            onClick = { lancerPhotosEncheres() },
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B5E20))
+                        ) {
+                            Text("📷  Photos enchères", textAlign = TextAlign.Center, fontSize = 13.sp, maxLines = 1)
+                        }
+                    }
+                    if (analyseEncheresEnCours) {
+                        Text(
+                            text = "Analyse des enchères en cours…",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                            textAlign = TextAlign.Center
+                        )
                     }
                 }
                 if (!contratEstSaisi && !afficherEncheres) {
@@ -627,13 +800,44 @@ fun MouvementScreen(
                     else "${contrat.niveau}$symCouleur" +
                             (if (contrat.insulte == "X") " X" else if (contrat.insulte == "XX") " XX" else "") +
                             " par ${contrat.declarant}"
-                    TextSuites(
-                        text = "Contrat : $libelle",
-                        fontSize = MaterialTheme.typography.bodyMedium.fontSize,
-                        fontWeight = FontWeight.Bold,
+                    Row(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                        textAlign = TextAlign.Center
-                    )
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextSuites(
+                            text = "Contrat : $libelle",
+                            fontSize = MaterialTheme.typography.bodyMedium.fontSize,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
+                        )
+                        // 12/12/2026 (demande de Marco) : revoir le tableau des enchères même
+                        // après une analyse directe (lecture unique), qui ne l'affichait jamais.
+                        // 3ème passe le même jour : regroupé dans un bouton, même style que
+                        // "Tout ressaisir manuellement" sur VerificationEncheresPhotoScreen.kt.
+                        if (encheresDisponibles) {
+                            Surface(
+                                onClick = onVoirEncheres,
+                                color = Color(0xFF00897B),
+                                shape = RoundedCornerShape(4.dp),
+                                modifier = Modifier.padding(start = 10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(text = "👁", fontSize = 20.sp, color = Color.White)
+                                    Text(
+                                        text = "Les enchères",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(start = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -938,5 +1142,78 @@ fun MouvementScreen(
                 )
             }
         }
+    }
+
+    // Overlay CameraX — rafale des 4 photos d'enchères, indépendante de la saisie du contrat.
+    if (photoEncheresOuverte) {
+        val f = fichierPhotoEncheres
+        val numeroDonneActuel = donneEnCours?.numero
+        if (f != null && numeroDonneActuel != null) {
+            key(f.absolutePath) {
+                val joueurActuel = ordreJoueursEncheres[indexJoueurPhotoEncheres]
+                CameraPreviewScreen(
+                    outputFile = f,
+                    label = nomsCompletsEncheres[joueurActuel] ?: joueurActuel,
+                    onPhotoPrise = {
+                        val ordre = indexJoueurPhotoEncheres + 1
+                        // Décodage AVANT sauvegarderPhotoEncheresEnGalerie : cette fonction
+                        // supprime le fichier temporaire une fois copié dans la galerie.
+                        decoderBitmapRedimensionne(f)?.let { bitmapsPhotosEncheres.add(joueurActuel to it) }
+                        sauvegarderPhotoEncheresEnGalerie(
+                            f,
+                            "encheres_t${idTournoi}_d${numeroDonneActuel}_$ordre$joueurActuel.jpg"
+                        )
+                        if (indexJoueurPhotoEncheres >= 3) {
+                            photoEncheresOuverte = false
+                            fichierPhotoEncheres = null
+                            val photosCapturees = bitmapsPhotosEncheres.toList()
+                            bitmapsPhotosEncheres.clear()
+                            analyseEncheresEnCours = true
+                            scope.launch(Dispatchers.Default) {
+                                if (encheresDetector == null) encheresDetector = EncheresDetector(context)
+                                val detector = encheresDetector!!
+                                val parPhoto = linkedMapOf<Int, Pair<String, List<BoxDetecte>>>()
+                                // 08/12/2026 (demande de Marco, résultat "pas bon" en test réel) :
+                                // on GARDE les bitmaps + détections brutes (plus de recycle() ici)
+                                // pour pouvoir les afficher avec les box dessinées dessus - voir
+                                // EncheresPhotosDebugDialog.kt et le bouton "🔍" plus bas.
+                                val photosAvecDetections = mutableListOf<Triple<String, Bitmap, List<EncheresDetector.Detection>>>()
+                                photosCapturees.forEachIndexed { index, (seat, bmp) ->
+                                    // 12/12/2026 (Marco) : la reconstruction utilise les détections
+                                    // FILTRÉES (taille + NMS), l'écran "🔍 box détectées" doit lui
+                                    // montrer les détections BRUTES, pour vérifier visuellement
+                                    // l'analyse - voir EncheresDetector.detecterTout().
+                                    val (detections, detectionsBrutes) = detector.detecterTout(bmp)
+                                    photosAvecDetections.add(Triple(seat, bmp, detectionsBrutes))
+                                    parPhoto[index + 1] = seat to detections.map {
+                                        BoxDetecte(it.label, it.cx, it.cy, it.confidence)
+                                    }
+                                }
+                                val resultat = ReconstructionEncheres.resoudre(parPhoto)
+                                withContext(Dispatchers.Main) {
+                                    analyseEncheresEnCours = false
+                                    onPhotosEncheresAnalysees(photosAvecDetections)
+                                    when (resultat) {
+                                        is ResultatReconstruction.Unique ->
+                                            onMajContrat(construireContratInfo(resultat.annonces))
+                                        else -> {}
+                                    }
+                                    // Mémorisé dans tous les cas (y compris lecture unique) pour
+                                    // le bouton "👁" - ClientActivity.kt décide s'il faut aussi
+                                    // naviguer vers l'écran de vérification.
+                                    onAnalyseEncheresAmbigue(resultat)
+                                }
+                            }
+                        } else {
+                            indexJoueurPhotoEncheres++
+                            fichierPhotoEncheres = File.createTempFile("bridge_encheres_", ".jpg", context.cacheDir)
+                        }
+                    },
+                    onAnnulee = { photoEncheresOuverte = false; fichierPhotoEncheres = null }
+                )
+            }
+        }
+    }
+
     }
 }
