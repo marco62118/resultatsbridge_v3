@@ -19,6 +19,7 @@ Application complète pour organiser et gérer des tournois de bridge : constitu
 * **Deux modes de jeu** : Rapide résultats et avec ou sans enchères, ou résultats et avec ou sans enchères + mains complètes.
 * **Correction a posteriori** : Le directeur de tournoi peut corriger une donne, même sur un tournoi déjà fermé (erreur de marqueur, mauvais déclarant...). Les points et le classement sont recalculés automatiquement.
 
+* **Enregistre des engères par photo** : Possibilité d'enregistrer les enchères en prenant les photos des enchères de chaque joueur plus possibilité de correction manuelle.
 ---
 
 ## Présentation générale de Résultats Bridge
